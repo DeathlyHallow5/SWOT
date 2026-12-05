@@ -3,6 +3,21 @@
 A local reconnaissance workspace with a Next.js dashboard, FastAPI job runner,
 persistent SQLite history and optional external scanning engines.
 
+## Preview
+
+The dashboard and saved findings shown here use synthetic data.
+
+![SWOT dashboard overview](docs/screenshots/overview.webp)
+
+<details>
+<summary>Watch the demo and see the findings table</summary>
+
+![SWOT demo showing the overview, scan history, findings and evidence panel](docs/screenshots/demo.gif)
+
+![SWOT findings table with HTTP responses, page titles and technologies](docs/screenshots/results.webp)
+
+</details>
+
 ## What's new
 
 - Responsive charcoal / mint dashboard: overview, scans, searchable history and engine inventory.
