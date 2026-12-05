@@ -1,0 +1,16 @@
+//! SWOT scanning engine.
+//!
+//! A scan takes one [`Target`], runs a set of [`Module`]s phase by phase and produces a graph of
+//! [`Asset`]s (domains, IPs, ports, web apps, technologies…) linked by [`Edge`]s, plus [`Finding`]s.
+//! Every network request goes through the shared [`RateLimiter`] and every discovered host through
+//! the [`Scope`] guard, so a scan never leaves the target it was started for.
+
+pub mod model;
+pub mod module;
+pub mod rate;
+pub mod scope;
+
+pub use model::{Asset, AssetKind, Edge, Event, Finding, Severity};
+pub use module::{Ctx, Module, ModuleInfo, Phase};
+pub use rate::RateLimiter;
+pub use scope::{Scope, ScopeError, Target, TargetKind};
