@@ -21,7 +21,9 @@ pub enum ScopeError {
     Scheme,
     #[error("URLs containing credentials are not allowed")]
     Credentials,
-    #[error("private or reserved IP addresses are not allowed (start the scan with --allow-private for a lab)")]
+    #[error(
+        "private or reserved IP addresses are not allowed (start the scan with --allow-private for a lab)"
+    )]
     Private,
 }
 
@@ -57,7 +59,10 @@ impl Target {
             if !url.username().is_empty() || url.password().is_some() {
                 return Err(ScopeError::Credentials);
             }
-            let host = url.host_str().ok_or(ScopeError::Invalid)?.trim_matches(['[', ']']);
+            let host = url
+                .host_str()
+                .ok_or(ScopeError::Invalid)?
+                .trim_matches(['[', ']']);
             let mut t = Self::parse(host, allow_private)?;
             t.port = url.port();
             return Ok(t);
@@ -66,12 +71,20 @@ impl Target {
             if !allow_private && !is_public(ip) {
                 return Err(ScopeError::Private);
             }
-            return Ok(Self { kind: TargetKind::Ip, host: ip.to_string(), port: None });
+            return Ok(Self {
+                kind: TargetKind::Ip,
+                host: ip.to_string(),
+                port: None,
+            });
         }
         let host = raw.to_ascii_lowercase();
         let host = host.strip_suffix('.').unwrap_or(&host);
         if is_hostname(host) && host.contains('.') {
-            return Ok(Self { kind: TargetKind::Domain, host: host.to_string(), port: None });
+            return Ok(Self {
+                kind: TargetKind::Domain,
+                host: host.to_string(),
+                port: None,
+            });
         }
         Err(ScopeError::Invalid)
     }
@@ -133,7 +146,11 @@ pub struct Scope {
 
 impl Scope {
     pub fn new(target: Target, allow_private: bool) -> Self {
-        Self { target, allow_private, resolved: RwLock::new(HashSet::new()) }
+        Self {
+            target,
+            allow_private,
+            resolved: RwLock::new(HashSet::new()),
+        }
     }
 
     pub fn target(&self) -> &Target {
@@ -166,7 +183,8 @@ impl Scope {
         if !self.allow_private && !is_public(ip) {
             return false;
         }
-        if self.target.kind == TargetKind::Ip && self.target.host.parse::<IpAddr>().ok() == Some(ip) {
+        if self.target.kind == TargetKind::Ip && self.target.host.parse::<IpAddr>().ok() == Some(ip)
+        {
             return true;
         }
         self.resolved.read().expect("scope lock").contains(&ip)
@@ -182,7 +200,13 @@ impl Scope {
 
     /// All IPs admitted so far.
     pub fn ips(&self) -> Vec<IpAddr> {
-        let mut v: Vec<IpAddr> = self.resolved.read().expect("scope lock").iter().copied().collect();
+        let mut v: Vec<IpAddr> = self
+            .resolved
+            .read()
+            .expect("scope lock")
+            .iter()
+            .copied()
+            .collect();
         if let Ok(ip) = self.target.host.parse() {
             if !v.contains(&ip) {
                 v.push(ip);
@@ -205,7 +229,10 @@ mod tests {
     fn parses_hosts_ips_and_urls() {
         assert_eq!(t("Example.COM.").unwrap().host, "example.com");
         let u = t("https://app.example.com:8443/login?x=1").unwrap();
-        assert_eq!((u.kind, u.host.as_str(), u.port), (TargetKind::Domain, "app.example.com", Some(8443)));
+        assert_eq!(
+            (u.kind, u.host.as_str(), u.port),
+            (TargetKind::Domain, "app.example.com", Some(8443))
+        );
         assert_eq!(t("8.8.8.8").unwrap().kind, TargetKind::Ip);
         assert_eq!(t("[2606:4700::1111]").unwrap().host, "2606:4700::1111");
     }
@@ -217,8 +244,20 @@ mod tests {
         assert_eq!(t("exa mple.com"), Err(ScopeError::Invalid));
         assert_eq!(t("-bad.com"), Err(ScopeError::Invalid));
         assert_eq!(t("ftp://example.com"), Err(ScopeError::Scheme));
-        assert_eq!(t("https://user:pw@example.com"), Err(ScopeError::Credentials));
-        for ip in ["127.0.0.1", "10.0.0.5", "192.168.1.1", "169.254.169.254", "100.64.0.1", "::1", "fd00::1", "::ffff:10.0.0.1"] {
+        assert_eq!(
+            t("https://user:pw@example.com"),
+            Err(ScopeError::Credentials)
+        );
+        for ip in [
+            "127.0.0.1",
+            "10.0.0.5",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "::1",
+            "fd00::1",
+            "::ffff:10.0.0.1",
+        ] {
             assert_eq!(t(ip), Err(ScopeError::Private), "{ip}");
         }
         assert!(Target::parse("10.0.0.5", true).is_ok());
@@ -232,7 +271,9 @@ mod tests {
         let ip: IpAddr = "93.184.216.34".parse().unwrap();
         assert!(!s.ip_in_scope(ip));
         assert!(!s.admit_ip("evil.net", ip));
-        assert!(s.admit_ip("www.example.com", ip) && s.ip_in_scope(ip) && s.in_scope("93.184.216.34"));
+        assert!(
+            s.admit_ip("www.example.com", ip) && s.ip_in_scope(ip) && s.in_scope("93.184.216.34")
+        );
         assert!(!s.admit_ip("www.example.com", "10.1.1.1".parse().unwrap()));
     }
 

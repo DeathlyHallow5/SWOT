@@ -6,3 +6,6 @@
 __pycache__/
 *.pyc
 /tools/nuclei-templates/
+
+# Rust
+/target/

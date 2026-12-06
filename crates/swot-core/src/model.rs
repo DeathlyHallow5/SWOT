@@ -57,7 +57,13 @@ pub struct Asset {
 impl Asset {
     pub fn new(kind: AssetKind, key: impl Into<String>, source: &str) -> Self {
         let key = key.into();
-        Self { kind, label: key.clone(), key, attrs: BTreeMap::new(), source: source.to_string() }
+        Self {
+            kind,
+            label: key.clone(),
+            key,
+            attrs: BTreeMap::new(),
+            source: source.to_string(),
+        }
     }
 
     pub fn label(mut self, label: impl Into<String>) -> Self {
@@ -77,7 +83,10 @@ impl Asset {
 }
 
 pub fn asset_id(kind: AssetKind, key: &str) -> String {
-    let kind = serde_json::to_value(kind).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+    let kind = serde_json::to_value(kind)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
     format!("{kind}:{key}")
 }
 
@@ -145,13 +154,26 @@ impl Finding {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Event {
-    ModuleStarted { module: String },
-    ModuleFinished { module: String, ok: bool, #[serde(default, skip_serializing_if = "Option::is_none")] error: Option<String> },
+    ModuleStarted {
+        module: String,
+    },
+    ModuleFinished {
+        module: String,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     Asset(Asset),
     Edge(Edge),
     Finding(Finding),
-    Log { level: String, message: String },
-    Progress { done: u32, total: u32 },
+    Log {
+        level: String,
+        message: String,
+    },
+    Progress {
+        done: u32,
+        total: u32,
+    },
 }
 
 /// An [`Event`] with its position in the stream and time.
@@ -171,7 +193,10 @@ mod tests {
     #[test]
     fn severity_orders_and_serialises() {
         assert!(Severity::Critical > Severity::High && Severity::Low > Severity::Info);
-        assert_eq!(serde_json::to_string(&Severity::Medium).unwrap(), "\"medium\"");
+        assert_eq!(
+            serde_json::to_string(&Severity::Medium).unwrap(),
+            "\"medium\""
+        );
     }
 
     #[test]
@@ -183,7 +208,9 @@ mod tests {
 
     #[test]
     fn events_are_tagged() {
-        let e = Event::Finding(Finding::new("tls", Severity::High, "Certificate expired").on("web_app:https://x"));
+        let e = Event::Finding(
+            Finding::new("tls", Severity::High, "Certificate expired").on("web_app:https://x"),
+        );
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!(v["kind"], "finding");
         assert_eq!(v["data"]["severity"], "high");
