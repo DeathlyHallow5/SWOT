@@ -11,3 +11,7 @@
 **/tools/bin
 work
 outputs
+/target
+/web/out
+/web/next-env.d.ts
+**/*.tsbuildinfo

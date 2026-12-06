@@ -1,6 +1,4 @@
-# SWOT 3 (Rust rewrite) — work in progress
-
-Branch `rust/m0-skeleton`.
+# SWOT 3 development milestones
 
 ## Stage 0 — done (2026-12-06)
 - Standalone repo (detached from VHJ5TmV0/SWOT, old fork archived as SWOT-legacy-fork).
@@ -49,9 +47,13 @@ Checked against a local lab (`--allow-private`) and example.com.
   `SWOT_<NAME>_KEY` or server settings; never stored in results.
 - Shared runner for CLI and server.
 
-## Next: stage 4 — dashboard
+## Stage 4 — dashboard
 Next.js static export embedded in the binary: targets, live scan view, attack-surface graph,
 findings with filters, diff view, settings; en/ru/pl. Design inspired by Vardagenkali/hacknation.
+
+## Stages 5–6 — reports and packaging
+Saved scans export a standalone HTML report, printable to PDF. The Docker image embeds the dashboard,
+and the tag workflow builds release binaries for Linux, macOS and Windows.
 
 ## Decisions
 Rust backend (axum + SQLite) + Next.js static export embedded in one binary; Docker; native-only scanners

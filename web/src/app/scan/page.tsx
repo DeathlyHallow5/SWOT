@@ -1,10 +1,11 @@
 "use client";
 
-import { RotateCw, Square, Trash2 } from "lucide-react";
+import { Download, RotateCw, Square, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { api, eventsUrl, type ScanRow, type Severity, type Stamped, sevRank } from "@/lib/api";
+import { api, eventsUrl, type ScanRow, type Severity, type Snapshot, type Stamped, sevRank } from "@/lib/api";
+import { downloadReport } from "@/lib/report";
 import { type Key, useFormat, useI18n } from "@/lib/i18n";
 import { apply, emptyState, fromSnapshot, type ScanState } from "@/lib/scan-state";
 import { useData } from "@/lib/use-data";
@@ -21,10 +22,11 @@ const TABS: Tab[] = ["findings", "graph", "assets", "changes", "log"];
 function ScanView() {
   const params = useSearchParams();
   const id = Number(params.get("id"));
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   const f = useFormat();
   const router = useRouter();
   const [row, setRow] = useState<ScanRow | null>(null);
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [state, setState] = useState<ScanState>(emptyState);
   const [error, setError] = useState<Error | null>(null);
   const [tab, setTab] = useState<Tab>("findings");
@@ -42,6 +44,7 @@ function ScanView() {
       .then(({ scan, snapshot }) => {
         if (closed) return;
         setRow(scan);
+        setSnapshot(snapshot);
         if (snapshot) {
           setState(fromSnapshot(snapshot));
           return;
@@ -121,6 +124,11 @@ function ScanView() {
               ) : (
                 row && (
                   <>
+                    {row.id === id && snapshot && (
+                      <button onClick={() => downloadReport(row, snapshot, lang, t)} className="inline-flex h-9 items-center gap-2 rounded-lg border border-line-strong px-3 text-sm font-semibold hover:border-signal">
+                        <Download size={14} /> {t("report.download")}
+                      </button>
+                    )}
                     <button onClick={rescan} className="inline-flex h-9 items-center gap-2 rounded-lg bg-signal px-3 text-sm font-bold text-signal-ink">
                       <RotateCw size={14} /> {t("scan.rescan")}
                     </button>
