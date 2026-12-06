@@ -37,9 +37,21 @@ Checked against a local lab (`--allow-private`) and example.com.
 - Snapshots and diff: `swot scan -o scan.json`, `swot diff old.json new.json [--json] [--fail-on high]`
   (new / gone assets, changed status, title, versions, banners, certificates; new and resolved findings).
 
-## Next: stage 3 — server
-axum + SQLite: scans, snapshots and history, REST API, live events over SSE, API-key sources
-(Shodan, Censys, VirusTotal, SecurityTrails) as passive modules.
+## Stage 3 — done (2026-12-06)
+- `swot serve [--listen 127.0.0.1:8484] [--db swot.db] [--allow-private] [--max-rate 100] [--token]`:
+  axum API over SQLite (scans, event log, snapshots, settings). Non-loopback listen requires a token
+  (bearer or `?token=`); private targets only if the server allows them.
+- API: `GET /api/health`, `GET /api/modules`, `GET|POST /api/scans`, `GET|DELETE /api/scans/{id}`,
+  `POST /api/scans/{id}/cancel`, `GET /api/scans/{id}/events` (SSE: replay from `after` /
+  `Last-Event-ID`, then live, then `end`), `GET /api/scans/{id}/diff[?against=]` (default: previous
+  finished scan of the target), `GET /api/targets`, `GET|PUT /api/settings` (keys masked on read).
+- Passive sources with API keys: shodan, securitytrails, virustotal, censys (`API_ID:SECRET`). Keys from
+  `SWOT_<NAME>_KEY` or server settings; never stored in results.
+- Shared runner for CLI and server.
+
+## Next: stage 4 — dashboard
+Next.js static export embedded in the binary: targets, live scan view, attack-surface graph,
+findings with filters, diff view, settings; en/ru/pl. Design inspired by Vardagenkali/hacknation.
 
 ## Decisions
 Rust backend (axum + SQLite) + Next.js static export embedded in one binary; Docker; native-only scanners

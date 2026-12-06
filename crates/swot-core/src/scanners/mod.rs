@@ -19,10 +19,11 @@ pub mod net;
 pub mod ports;
 pub mod seed;
 pub mod signatures;
+pub mod sources;
 
 /// All built-in modules, in no particular order (the engine sorts them by phase).
 pub fn all() -> Vec<Arc<dyn Module>> {
-    vec![
+    let mut v: Vec<Arc<dyn Module>> = vec![
         Arc::new(seed::Seed),
         Arc::new(crtsh::CrtSh),
         Arc::new(dns::Brute),
@@ -32,7 +33,9 @@ pub fn all() -> Vec<Arc<dyn Module>> {
         Arc::new(headers::Headers),
         Arc::new(exposures::Exposures),
         Arc::new(signatures::Signatures::default()),
-    ]
+    ];
+    v.extend(sources::ALL.map(|s| Arc::new(sources::KeySource(s)) as Arc<dyn Module>));
+    v
 }
 
 /// Add a host name found by a module: the target itself is a domain, anything below it a

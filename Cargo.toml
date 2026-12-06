@@ -19,7 +19,7 @@ tokio-util = "0.7"
 async-trait = "0.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 url = "2"
 time = { version = "0.3", features = ["serde", "formatting", "parsing"] }
 

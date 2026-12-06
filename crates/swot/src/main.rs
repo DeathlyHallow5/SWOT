@@ -2,15 +2,18 @@
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use swot_core::Target;
 use swot_core::diff::{Diff, Snapshot, diff};
-use swot_core::model::{Event, Severity, Stamped};
+use swot_core::model::{Event, Severity};
 use swot_core::scanners::{self as modules, signatures};
-use swot_core::{Ctx, Module, RateLimiter, Scope, Target, engine};
-use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+
+mod db;
+mod runner;
+mod server;
 
 #[derive(Parser)]
 #[command(
@@ -37,6 +40,24 @@ enum Cmd {
         /// Exit with status 2 if a new finding is at least this severe (for CI and cron).
         #[arg(long, value_enum)]
         fail_on: Option<Level>,
+    },
+    /// Run the web API (and, once built in, the dashboard).
+    Serve {
+        /// Address to listen on. Anything but localhost requires --token.
+        #[arg(long, default_value = "127.0.0.1:8484")]
+        listen: SocketAddr,
+        /// SQLite database file.
+        #[arg(long, default_value = "swot.db")]
+        db: PathBuf,
+        /// Allow scans of private and reserved addresses (your own lab only).
+        #[arg(long)]
+        allow_private: bool,
+        /// Highest requests-per-second a scan may ask for.
+        #[arg(long, default_value_t = 100)]
+        max_rate: u32,
+        /// Bearer token required for every API call.
+        #[arg(long, env = "SWOT_TOKEN")]
+        token: Option<String>,
     },
     /// List available modules.
     Modules,
@@ -130,6 +151,13 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Scan(a) => scan(a).await,
+        Cmd::Serve {
+            listen,
+            db,
+            allow_private,
+            max_rate,
+            token,
+        } => serve(listen, db, allow_private, max_rate, token).await,
         Cmd::Diff {
             old,
             new,
@@ -157,35 +185,9 @@ fn load(p: &PathBuf) -> Result<Snapshot> {
         .with_context(|| format!("{} is not a SWOT snapshot", p.display()))
 }
 
-fn build_modules(a: &ScanArgs) -> Result<Vec<Arc<dyn Module>>> {
-    let mut sigs = signatures::builtin();
-    for f in &a.signature_files {
-        sigs.extend(
-            signatures::parse(&std::fs::read_to_string(f)?)
-                .with_context(|| f.display().to_string())?,
-        );
-    }
-    let mut all = modules::all();
-    all.retain(|m| m.info().name != "signatures");
-    all.push(Arc::new(signatures::Signatures(sigs)));
-    let names: Vec<&str> = all.iter().map(|m| m.info().name).collect();
-    for n in a.only.iter().chain(&a.skip) {
-        anyhow::ensure!(
-            names.contains(&n.as_str()),
-            "unknown module {n} (see `swot modules`)"
-        );
-    }
-    all.retain(|m| {
-        let n = m.info().name;
-        (a.only.is_empty() || a.only.iter().any(|o| o == n)) && !a.skip.iter().any(|s| s == n)
-    });
-    anyhow::ensure!(!all.is_empty(), "no modules selected");
-    Ok(all)
-}
-
 async fn scan(a: ScanArgs) -> Result<()> {
     let target = Target::parse(&a.target, a.allow_private)?;
-    let modules = build_modules(&a)?;
+    let modules = runner::modules(&a.only, &a.skip, &a.signature_files)?;
     let cancel = CancellationToken::new();
     let c = cancel.clone();
     tokio::spawn(async move {
@@ -194,35 +196,27 @@ async fn scan(a: ScanArgs) -> Result<()> {
             c.cancel();
         }
     });
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let ctx = Ctx::new(
-        Arc::new(Scope::new(target.clone(), a.allow_private)),
-        Arc::new(RateLimiter::new(a.rate, a.rate.clamp(1, 10), cancel)),
-        Default::default(),
-        tx,
-    );
+    let (tx, mut rx) = mpsc::unbounded_channel::<swot_core::model::Stamped>();
     let json = a.json;
     let printer = tokio::spawn(async move {
-        let mut seq = 0;
-        while let Some(event) = rx.recv().await {
-            seq += 1;
+        while let Some(e) = rx.recv().await {
             if json {
-                let s = Stamped {
-                    seq,
-                    at: OffsetDateTime::now_utc(),
-                    event,
-                };
-                println!("{}", serde_json::to_string(&s).unwrap_or_default());
+                println!("{}", serde_json::to_string(&e).unwrap_or_default());
             } else {
-                print_event(&event);
+                print_event(&e.event);
             }
         }
     });
-    let started = OffsetDateTime::now_utc();
-    engine::run(&ctx, &modules).await;
-    let snap =
-        ctx.with_graph(|g| Snapshot::from_graph(target, started, OffsetDateTime::now_utc(), g));
-    drop(ctx);
+    let snap = runner::run(
+        target,
+        a.allow_private,
+        a.rate,
+        modules,
+        runner::env_keys(),
+        cancel,
+        tx,
+    )
+    .await;
     printer.await?;
     if !json {
         summary(&snap);
@@ -232,6 +226,39 @@ async fn scan(a: ScanArgs) -> Result<()> {
             .with_context(|| out.display().to_string())?;
         eprintln!("saved {}", out.display());
     }
+    Ok(())
+}
+
+async fn serve(
+    listen: SocketAddr,
+    db: PathBuf,
+    allow_private: bool,
+    max_rate: u32,
+    token: Option<String>,
+) -> Result<()> {
+    let token = token.filter(|t| !t.is_empty());
+    anyhow::ensure!(
+        listen.ip().is_loopback() || token.is_some(),
+        "listening on {listen} needs --token (or SWOT_TOKEN)"
+    );
+    let app = server::app(
+        db::Db::open(&db).with_context(|| db.display().to_string())?,
+        server::Config {
+            allow_private,
+            max_rate,
+            token,
+        },
+    );
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    eprintln!(
+        "SWOT {} listening on http://{listen}",
+        env!("CARGO_PKG_VERSION")
+    );
+    axum::serve(listener, server::router(app))
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
     Ok(())
 }
 
