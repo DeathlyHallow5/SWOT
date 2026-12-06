@@ -1,0 +1,136 @@
+@import "tailwindcss";
+
+/* SWOT dashboard. Dark by default, light follows the system. One signal colour (SWOT green) for
+   live state and primary actions; severity has its own scale and never reuses the signal. */
+:root {
+  color-scheme: dark;
+  --bg: #0b0d0c;
+  --chrome: #0f1211;
+  --surface: #141816;
+  --surface-2: #1a1f1c;
+  --surface-3: #222824;
+  --line: #262d29;
+  --line-strong: #3a433e;
+  --ink: #f1f5f2;
+  --ink-2: #a7b1ab;
+  --ink-3: #737d77;
+  --signal: #3ddc97;
+  --signal-ink: #03140c;
+  --signal-soft: rgba(61, 220, 151, 0.12);
+  --sev-critical: #ff4d6d;
+  --sev-high: #ff8c42;
+  --sev-medium: #ffd166;
+  --sev-low: #5cc8ff;
+  --sev-info: #8b95a1;
+  --dot: rgba(167, 177, 171, 0.08);
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f3f5f4;
+    --chrome: #0f1211;
+    --surface: #ffffff;
+    --surface-2: #f7f9f8;
+    --surface-3: #eceff0;
+    --line: #dde2df;
+    --line-strong: #bcc5c0;
+    --ink: #0b0d0c;
+    --ink-2: #4b5550;
+    --ink-3: #6b7570;
+    --signal: #0f9d63;
+    --signal-ink: #ffffff;
+    --signal-soft: rgba(15, 157, 99, 0.1);
+    --sev-critical: #d6204a;
+    --sev-high: #d9611a;
+    --sev-medium: #a87a00;
+    --sev-low: #0b7fc1;
+    --sev-info: #67707a;
+    --dot: rgba(11, 13, 12, 0.06);
+  }
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-chrome: var(--chrome);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-signal: var(--signal);
+  --color-signal-ink: var(--signal-ink);
+  --color-signal-soft: var(--signal-soft);
+  --color-critical: var(--sev-critical);
+  --color-high: var(--sev-high);
+  --color-medium: var(--sev-medium);
+  --color-low: var(--sev-low);
+  --color-info: var(--sev-info);
+  --font-sans: var(--font-manrope), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jbm), ui-monospace, monospace;
+}
+
+html,
+body {
+  background: var(--bg);
+  color: var(--ink);
+}
+
+body {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Chrome (header + hero) stays dark in both themes. */
+.chrome {
+  --surface: #141816;
+  --surface-2: #1a1f1c;
+  --surface-3: #222824;
+  --line: #262d29;
+  --line-strong: #3a433e;
+  --ink: #f1f5f2;
+  --ink-2: #a7b1ab;
+  --ink-3: #737d77;
+  --signal: #3ddc97;
+  --signal-ink: #03140c;
+  --dot: rgba(167, 177, 171, 0.08);
+  background: var(--chrome);
+  color: var(--ink);
+}
+
+.dots {
+  background-image: radial-gradient(var(--dot) 1px, transparent 1px);
+  background-size: 14px 14px;
+}
+
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.live-dot {
+  animation: pulse-dot 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-dot {
+    animation: none;
+  }
+}

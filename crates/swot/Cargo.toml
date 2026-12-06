@@ -23,6 +23,7 @@ tokio-stream = { version = "0.1.19", features = ["sync"] }
 futures = "0.3.34"
 serde = { workspace = true, features = ["derive"] }
 url.workspace = true
+rust-embed = { version = "8.14.0", features = ["mime-guess"] }
 
 [dev-dependencies]
 tower = { version = "0.5.3", features = ["util"] }

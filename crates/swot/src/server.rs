@@ -93,7 +93,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/targets", get(targets))
         .route("/settings", get(get_settings).put(put_settings))
         .route_layer(middleware::from_fn_with_state(app.clone(), auth));
-    Router::new().nest("/api", api).with_state(app)
+    Router::new()
+        .nest("/api", api)
+        .fallback(crate::ui::serve)
+        .with_state(app)
 }
 
 async fn auth(State(app): S, req: Request, next: Next) -> Response {

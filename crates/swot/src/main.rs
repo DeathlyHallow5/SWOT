@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 mod db;
 mod runner;
 mod server;
+mod ui;
 
 #[derive(Parser)]
 #[command(
