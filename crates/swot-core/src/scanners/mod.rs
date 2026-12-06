@@ -9,6 +9,7 @@ use std::future::Future;
 use std::net::IpAddr;
 use std::sync::Arc;
 
+mod crawl;
 pub mod crtsh;
 pub mod dns;
 pub mod exposures;

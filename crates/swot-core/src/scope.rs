@@ -34,7 +34,7 @@ pub enum TargetKind {
     Ip,
 }
 
-/// A validated scan target: a bare host name or an IP address (a URL is reduced to its host).
+/// A validated scan target with an optional HTTP starting page.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Target {
     pub kind: TargetKind,
@@ -43,6 +43,8 @@ pub struct Target {
     /// Explicit port from a URL target, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_start: Option<String>,
 }
 
 impl Target {
@@ -52,7 +54,7 @@ impl Target {
             return Err(ScopeError::Empty);
         }
         if raw.contains("://") {
-            let url = Url::parse(raw).map_err(|_| ScopeError::Invalid)?;
+            let mut url = Url::parse(raw).map_err(|_| ScopeError::Invalid)?;
             if !matches!(url.scheme(), "http" | "https") {
                 return Err(ScopeError::Scheme);
             }
@@ -65,6 +67,10 @@ impl Target {
                 .trim_matches(['[', ']']);
             let mut t = Self::parse(host, allow_private)?;
             t.port = url.port();
+            if url.query().is_none() {
+                url.set_fragment(None);
+                t.web_start = Some(url.into());
+            }
             return Ok(t);
         }
         if let Ok(ip) = raw.trim_matches(['[', ']']).parse::<IpAddr>() {
@@ -75,6 +81,7 @@ impl Target {
                 kind: TargetKind::Ip,
                 host: ip.to_string(),
                 port: None,
+                web_start: None,
             });
         }
         let host = raw.to_ascii_lowercase();
@@ -84,6 +91,7 @@ impl Target {
                 kind: TargetKind::Domain,
                 host: host.to_string(),
                 port: None,
+                web_start: None,
             });
         }
         Err(ScopeError::Invalid)

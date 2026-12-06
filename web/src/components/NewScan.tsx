@@ -79,15 +79,24 @@ export function NewScan({ initialTarget = "" }: { initialTarget?: string }) {
 
       <div className="mt-5 grid gap-5 lg:grid-cols-[220px_1fr]">
         <div>
-          <label className="text-xs font-semibold uppercase tracking-wide text-ink-3" htmlFor="rate">
-            {t("new.rate")}
-          </label>
-          <div className="mt-2 flex items-center gap-3">
-            <input id="rate" type="range" min={1} max={max} value={rate} onChange={(e) => setRate(Number(e.target.value))} className="flex-1 accent-[var(--signal)]" />
-            <span className="num w-20 text-right text-sm">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+            <label className="text-xs font-semibold uppercase tracking-wide text-ink-3" htmlFor="rate">
+              {t("new.rate")}
+            </label>
+            <span className="num whitespace-nowrap text-sm">
               {rate} <span className="text-ink-3">{t("new.rateUnit")}</span>
             </span>
           </div>
+          <input
+            id="rate"
+            type="range"
+            min={1}
+            max={max}
+            value={rate}
+            aria-valuetext={`${rate} ${t("new.rateUnit")}`}
+            onChange={(e) => setRate(Number(e.target.value))}
+            className="mt-2 block w-full accent-[var(--signal)]"
+          />
           {settings.data?.allow_private && (
             <label className="mt-4 flex items-center gap-2 text-sm text-ink-2">
               <input type="checkbox" checked={priv} onChange={(e) => setPriv(e.target.checked)} className="accent-[var(--signal)]" />

@@ -1,18 +1,23 @@
 "use client";
 
 import { ChevronRight } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { type Asset, type Finding, SEVERITIES, type Severity } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { sortFindings } from "@/lib/scan-state";
+import { findingDetail, sortFindings } from "@/lib/scan-state";
 import { SevBadge, sevBg } from "./Severity";
 
-export function Findings({ findings, assets }: { findings: Finding[]; assets: Map<string, Asset> }) {
+export function Findings({ findings, assets, referencePrefix, initialFinding }: { findings: Finding[]; assets: Map<string, Asset>; referencePrefix?: string; initialFinding?: number }) {
   const { t } = useI18n();
   const [sev, setSev] = useState<Severity | null>(null);
   const [mod, setMod] = useState("");
   const [q, setQ] = useState("");
-  const [open, setOpen] = useState<number | null>(null);
+  const [open, setOpen] = useState<number | null>(initialFinding ?? null);
+  useEffect(() => {
+    if (initialFinding !== undefined && referencePrefix) {
+      document.getElementById(`finding-${referencePrefix}${initialFinding + 1}`)?.scrollIntoView({ block: "nearest" });
+    }
+  }, [initialFinding, referencePrefix]);
   const modules = useMemo(() => [...new Set(findings.map((f) => f.module))].sort(), [findings]);
   const counts = useMemo(() => Object.fromEntries(SEVERITIES.map((s) => [s, findings.filter((f) => f.severity === s).length])) as Record<Severity, number>, [findings]);
   const list = useMemo(() => {
@@ -21,7 +26,7 @@ export function Findings({ findings, assets }: { findings: Finding[]; assets: Ma
       (f) =>
         (!sev || f.severity === sev) &&
         (!mod || f.module === mod) &&
-        (!needle || [f.title, f.asset ?? "", f.module, f.detail ?? ""].some((s) => s.toLowerCase().includes(needle))),
+        (!needle || [f.title, f.asset ?? "", f.module, findingDetail(f) ?? ""].some((s) => s.toLowerCase().includes(needle))),
     );
   }, [findings, sev, mod, q]);
   const label = (id?: string) => (id ? (assets.get(id)?.label ?? id.slice(id.indexOf(":") + 1)) : "—");
@@ -55,13 +60,16 @@ export function Findings({ findings, assets }: { findings: Finding[]; assets: Ma
 
       <ul className="mt-4 divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
         {list.length === 0 && <li className="p-8 text-center text-sm text-ink-3">{t("findings.none")}</li>}
-        {list.map((f, i) => (
-          <li key={`${f.module}|${f.title}|${f.asset}`}>
+        {list.map((f) => {
+          const i = findings.indexOf(f);
+          const detail = findingDetail(f);
+          return (
+          <li key={i} id={referencePrefix ? `finding-${referencePrefix}${i + 1}` : undefined}>
             <button onClick={() => setOpen(open === i ? null : i)} aria-expanded={open === i} className="grid w-full grid-cols-[96px_1fr_auto] items-center gap-3 px-4 py-3 text-left hover:bg-surface-2">
               <SevBadge s={f.severity} />
               <span className="min-w-0">
                 <span className="block truncate font-semibold">{f.title}</span>
-                <span className="num block truncate text-xs text-ink-3">{label(f.asset)}</span>
+                <span className="num block truncate text-xs text-ink-3">{f.observation ? `${f.observation.method} ${f.observation.route}` : label(f.asset)}</span>
               </span>
               <span className="flex items-center gap-3">
                 <span className="num hidden rounded border border-line px-1.5 py-0.5 text-[11px] text-ink-3 sm:inline">{f.module}</span>
@@ -70,7 +78,20 @@ export function Findings({ findings, assets }: { findings: Finding[]; assets: Ma
             </button>
             {open === i && (
               <div className="space-y-3 border-t border-line bg-surface-2 px-4 py-4 text-sm sm:pl-[124px]">
-                {f.detail && <p className="text-ink-2">{f.detail}</p>}
+                {f.observation && (
+                  <dl className="grid gap-2 sm:grid-cols-2">
+                    <div><dt className="text-xs text-ink-3">{t("finding.observation")}</dt><dd className="num break-all">{f.observation.method} {f.observation.route} · HTTP {f.observation.status}</dd></div>
+                    <div><dt className="text-xs text-ink-3">{t("finding.confidence")}</dt><dd>{t("finding.observed")}</dd></div>
+                    <div><dt className="text-xs text-ink-3">{t("findings.module")}</dt><dd className="num">{f.module} · {f.observation.rule}</dd></div>
+                  </dl>
+                )}
+                {f.classification && (
+                  <div>
+                    <div className="text-xs text-ink-3">{t("finding.classification")}</div>
+                    <div>{[f.classification.cve, f.classification.cwe, f.classification.cvss, f.classification.source].filter(Boolean).join(" · ")}</div>
+                  </div>
+                )}
+                {detail && <p className="text-ink-2">{detail}</p>}
                 {f.evidence && (
                   <div>
                     <div className="text-xs font-semibold uppercase tracking-wide text-ink-3">{t("findings.evidence")}</div>
@@ -86,7 +107,8 @@ export function Findings({ findings, assets }: { findings: Finding[]; assets: Ma
               </div>
             )}
           </li>
-        ))}
+          );
+        })}
       </ul>
     </div>
   );

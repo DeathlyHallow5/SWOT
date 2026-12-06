@@ -9,6 +9,8 @@ services:
       SWOT_CENSYS_KEY: "${SWOT_CENSYS_KEY:-}"
       SWOT_VIRUSTOTAL_KEY: "${SWOT_VIRUSTOTAL_KEY:-}"
       SWOT_SECURITYTRAILS_KEY: "${SWOT_SECURITYTRAILS_KEY:-}"
+      SWOT_AI_MODEL: "${SWOT_AI_MODEL:-}"
+      SWOT_AI_URL: "${SWOT_AI_URL:-}"
     volumes:
       - swot-data:/data
 volumes:

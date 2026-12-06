@@ -11,6 +11,7 @@ use swot_core::scanners::{self as modules, signatures};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+mod assessment_ai;
 mod db;
 mod runner;
 mod server;
@@ -31,6 +32,17 @@ struct Cli {
 enum Cmd {
     /// Scan one target (domain, IP or http(s) URL) you are authorised to test.
     Scan(ScanArgs),
+    /// Compare a Cargo.lock or CycloneDX JSON inventory with local OSV advisories.
+    Dependencies {
+        inventory: PathBuf,
+        #[arg(long)]
+        advisories: PathBuf,
+        #[arg(long)]
+        json: bool,
+        /// Exit with status 2 when the supplied advisories match any package versions.
+        #[arg(long)]
+        fail_on_match: bool,
+    },
     /// Compare two saved scans (`swot scan --out`).
     Diff {
         old: PathBuf,
@@ -152,6 +164,39 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Scan(a) => scan(a).await,
+        Cmd::Dependencies {
+            inventory,
+            advisories,
+            json,
+            fail_on_match,
+        } => {
+            let result = swot_core::dependencies::audit(
+                &dependency_file(&inventory)?,
+                &dependency_file(&advisories)?,
+            )?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!(
+                    "{} supported versions · {} skipped components · {} advisory records · {} skipped ranges · {} matches",
+                    result.components,
+                    result.skipped_components,
+                    result.advisories,
+                    result.skipped_ranges,
+                    result.matches.len()
+                );
+                for item in &result.matches {
+                    println!(
+                        "{}@{}  {}  ({})",
+                        item.package, item.version, item.advisory, item.basis
+                    );
+                }
+            }
+            if fail_on_match && !result.matches.is_empty() {
+                std::process::exit(2);
+            }
+            Ok(())
+        }
         Cmd::Serve {
             listen,
             db,
@@ -179,6 +224,19 @@ async fn main() -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn dependency_file(path: &std::path::Path) -> Result<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).with_context(|| path.display().to_string())?;
+    let mut buffer = String::new();
+    file.take((swot_core::dependencies::MAX_INPUT + 1) as u64)
+        .read_to_string(&mut buffer)?;
+    anyhow::ensure!(
+        buffer.len() <= swot_core::dependencies::MAX_INPUT,
+        "dependency input exceeds 8 MiB"
+    );
+    Ok(buffer)
 }
 
 fn load(p: &PathBuf) -> Result<Snapshot> {
@@ -335,6 +393,14 @@ fn print_diff(d: &Diff) {
     for f in &d.resolved_findings {
         println!(
             "✓ resolved {:<8} {}  ({})",
+            format!("{:?}", f.severity).to_lowercase(),
+            f.title,
+            f.asset.as_deref().unwrap_or("-")
+        );
+    }
+    for f in &d.unverified_findings {
+        println!(
+            "? not rechecked {:<8} {}  ({})",
             format!("{:?}", f.severity).to_lowercase(),
             f.title,
             f.asset.as_deref().unwrap_or("-")

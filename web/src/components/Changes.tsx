@@ -43,7 +43,8 @@ export function Changes({ id }: { id: number }) {
   if (d.error) return <ErrorNote error={d.error} />;
   if (!d.data) return null;
   const x = d.data.diff;
-  const empty = !x.new_assets.length && !x.gone_assets.length && !x.changed.length && !x.new_findings.length && !x.resolved_findings.length;
+  const unverified = x.unverified_findings ?? [];
+  const empty = !x.new_assets.length && !x.gone_assets.length && !x.changed.length && !x.new_findings.length && !x.resolved_findings.length && !unverified.length;
   const box = "rounded-xl border border-line bg-surface p-4";
   const h = "mb-3 flex items-baseline justify-between text-sm font-bold";
   return (
@@ -70,6 +71,14 @@ export function Changes({ id }: { id: number }) {
               {t("changes.resolved")} <span className="num text-ink-3">{x.resolved_findings.length}</span>
             </h3>
             <FindingList items={x.resolved_findings} />
+          </section>
+        )}
+        {unverified.length > 0 && (
+          <section className={box}>
+            <h3 className={h}>
+              {t("changes.unverified")} <span className="num text-ink-3">{unverified.length}</span>
+            </h3>
+            <FindingList items={unverified} />
           </section>
         )}
         {x.new_assets.length > 0 && (

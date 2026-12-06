@@ -6,7 +6,7 @@
 
 use crate::db::{Db, ScanRow};
 use crate::runner::{self, ScanOptions};
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -85,11 +85,16 @@ pub fn router(app: Arc<App>) -> Router {
             get(|| async { Json(json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") })) }),
         )
         .route("/modules", get(modules))
+        .route(
+            "/dependencies/audit",
+            post(audit_dependencies).layer(DefaultBodyLimit::max(20 * 1024 * 1024)),
+        )
         .route("/scans", get(list_scans).post(start_scan))
         .route("/scans/{id}", get(get_scan).delete(delete_scan))
         .route("/scans/{id}/cancel", post(cancel_scan))
         .route("/scans/{id}/events", get(events))
         .route("/scans/{id}/diff", get(scan_diff))
+        .route("/scans/{id}/assessment", post(assessment))
         .route("/targets", get(targets))
         .route("/settings", get(get_settings).put(put_settings))
         .route_layer(middleware::from_fn_with_state(app.clone(), auth));
@@ -337,6 +342,64 @@ async fn scan_diff(State(app): S, Path(id): Path<i64>, Query(q): Query<DiffQ>) -
     ))
 }
 
+#[derive(Deserialize)]
+struct DependencyAuditRequest {
+    inventory: String,
+    advisories: String,
+}
+
+async fn audit_dependencies(
+    Json(input): Json<DependencyAuditRequest>,
+) -> R<Json<swot_core::dependencies::Audit>> {
+    let report = tokio::task::spawn_blocking(move || {
+        swot_core::dependencies::audit(&input.inventory, &input.advisories)
+    })
+    .await
+    .map_err(anyhow::Error::from)?
+    .map_err(|error| bad(error.to_string()))?;
+    Ok(Json(report))
+}
+
+#[derive(Deserialize)]
+struct AssessmentRequest {
+    openapi: Option<Value>,
+    #[serde(default)]
+    observations: Vec<swot_core::assessment::ResponseObservation>,
+    #[serde(default)]
+    ai: bool,
+    language: Option<String>,
+}
+
+async fn assessment(
+    State(app): S,
+    Path(id): Path<i64>,
+    Json(input): Json<AssessmentRequest>,
+) -> R<Json<Value>> {
+    let snapshot = app.db.snapshot(id)?.ok_or_else(not_found)?;
+    let result =
+        swot_core::assessment::assess(&snapshot, input.openapi.as_ref(), input.observations)
+            .map_err(|error| bad(error.to_string()))?;
+    let ai_enabled = crate::assessment_ai::enabled();
+    let mut notes = Vec::new();
+    if input.ai {
+        let changes = match app.db.previous(id)? {
+            Some(previous) => app.db.snapshot(previous)?.map(|old| diff(&old, &snapshot)),
+            None => None,
+        };
+        notes = crate::assessment_ai::summarize(
+            &snapshot,
+            &result,
+            changes.as_ref(),
+            input.language.as_deref(),
+        )
+        .await
+        .map_err(|message| ApiError(StatusCode::BAD_GATEWAY, message))?;
+    }
+    Ok(Json(
+        json!({ "assessment": result, "ai_enabled": ai_enabled, "notes": notes }),
+    ))
+}
+
 async fn targets(State(app): S) -> R<Json<Value>> {
     Ok(Json(json!(app.db.targets()?)))
 }
@@ -440,6 +503,27 @@ mod tests {
             call(&r, "GET", "/api/health?token=s3cret", None).await.0,
             StatusCode::OK
         );
+    }
+
+    #[tokio::test]
+    async fn audit_dependencies_uses_the_api_token_and_returns_version_matches() {
+        let r = test_app(Some("test-token"));
+        let payload = json!({
+            "inventory": "{\"bomFormat\":\"CycloneDX\",\"components\":[{\"purl\":\"pkg:cargo/test@1.2.0\"}]}",
+            "advisories": "{\"id\":\"TEST-001\",\"affected\":[{\"package\":{\"ecosystem\":\"crates.io\",\"name\":\"test\"},\"versions\":[\"1.2.0\"]}]}"
+        });
+        let (status, _) = call(&r, "POST", "/api/dependencies/audit", Some(payload.clone())).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, report) = call(
+            &r,
+            "POST",
+            "/api/dependencies/audit?token=test-token",
+            Some(payload),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(report["matches"][0]["advisory"], "TEST-001");
+        assert_eq!(report["matches"][0]["basis"], "explicit_version");
     }
 
     #[tokio::test]

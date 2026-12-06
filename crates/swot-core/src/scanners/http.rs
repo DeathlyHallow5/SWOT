@@ -27,10 +27,40 @@ pub fn title(body: &str) -> Option<String> {
 pub fn header_map(h: &reqwest::header::HeaderMap) -> BTreeMap<String, String> {
     let mut m: BTreeMap<String, String> = BTreeMap::new();
     for (k, v) in h {
+        if matches!(
+            k.as_str(),
+            "authorization" | "proxy-authorization" | "cookie"
+        ) {
+            continue;
+        }
         let v = String::from_utf8_lossy(v.as_bytes())
             .chars()
             .take(2000)
             .collect::<String>();
+        let v = if k == reqwest::header::SET_COOKIE {
+            let mut parts = v.split(';');
+            let name = parts
+                .next()
+                .unwrap_or("")
+                .split('=')
+                .next()
+                .unwrap_or("")
+                .trim();
+            let mut safe = format!("{name}=[redacted]");
+            for attribute in parts {
+                let key = attribute.trim().split('=').next().unwrap_or("");
+                if matches!(
+                    key.to_ascii_lowercase().as_str(),
+                    "secure" | "httponly" | "samesite"
+                ) {
+                    safe.push_str("; ");
+                    safe.push_str(key);
+                }
+            }
+            safe
+        } else {
+            v
+        };
         m.entry(k.as_str().to_string())
             .and_modify(|o| {
                 o.push('\n');
@@ -41,14 +71,18 @@ pub fn header_map(h: &reqwest::header::HeaderMap) -> BTreeMap<String, String> {
     m
 }
 
-struct Probe {
-    status: u16,
-    headers: BTreeMap<String, String>,
-    body: String,
+pub(super) struct Probe {
+    pub(super) status: u16,
+    pub(super) headers: BTreeMap<String, String>,
+    pub(super) body: String,
     cert: Option<Vec<u8>>,
 }
 
-async fn get(client: &reqwest::Client, url: &str, origin: Option<&str>) -> Option<Probe> {
+pub(super) async fn get(
+    client: &reqwest::Client,
+    url: &str,
+    origin: Option<&str>,
+) -> Option<Probe> {
     let mut req = client.get(url);
     if let Some(o) = origin {
         req = req.header("Origin", o);
@@ -226,6 +260,16 @@ async fn probe_origin(
     }
     if let Some(der) = &p.cert {
         certificate(ctx, host, &app_id, der);
+    }
+    if let Some(start) = ctx
+        .scope
+        .target()
+        .web_start
+        .as_deref()
+        .and_then(|url| url::Url::parse(url).ok())
+        && start.origin().ascii_serialization() == origin
+    {
+        super::crawl::run(ctx, client, &app_id, ip, start, &p).await;
     }
     cors(ctx, client, origin, &app_id).await;
     Some((p.status, location))

@@ -78,6 +78,7 @@ pub struct Diff {
     pub changed: Vec<Change>,
     pub new_findings: Vec<Finding>,
     pub resolved_findings: Vec<Finding>,
+    pub unverified_findings: Vec<Finding>,
 }
 
 impl Diff {
@@ -87,6 +88,7 @@ impl Diff {
             && self.changed.is_empty()
             && self.new_findings.is_empty()
             && self.resolved_findings.is_empty()
+            && self.unverified_findings.is_empty()
     }
 
     /// Highest severity among new findings.
@@ -137,12 +139,51 @@ pub fn diff(old: &Snapshot, new: &Snapshot) -> Diff {
         .filter(|f| !ok.contains(&finding_key(f)))
         .cloned()
         .collect();
-    d.resolved_findings = old
+    for finding in old
         .findings
         .iter()
         .filter(|f| !nk.contains(&finding_key(f)))
-        .cloned()
-        .collect();
+    {
+        let checked = if finding.module == "headers" {
+            let rule = finding.observation.as_ref().map_or_else(
+                || crate::scanners::headers::rule_for_title(&finding.title),
+                |observation| observation.rule.as_str(),
+            );
+            finding
+                .asset
+                .as_ref()
+                .and_then(|id| n.get(id))
+                .is_some_and(|asset| {
+                    let evaluated = asset.attrs.get("coverage").and_then(|v| v.as_str())
+                        == Some("checked")
+                        || asset.attrs.get("headers_checked").and_then(|v| v.as_bool())
+                            == Some(true);
+                    let still_html = asset
+                        .attrs
+                        .get("headers")
+                        .and_then(|v| v.get("content-type"))
+                        .and_then(|v| v.as_str())
+                        .and_then(|value| value.split(';').next())
+                        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/html"));
+                    evaluated
+                        && match rule {
+                            "headers.csp.missing" | "headers.framing.missing" => still_html,
+                            "headers.hsts.missing" | "headers.version.disclosed" => {
+                                asset.kind == crate::model::AssetKind::WebApp
+                            }
+                            "headers.nosniff.missing" | "headers.cookie.attributes" => true,
+                            _ => false,
+                        }
+                })
+        } else {
+            finding.observation.is_none()
+        };
+        if checked {
+            d.resolved_findings.push(finding.clone());
+        } else {
+            d.unverified_findings.push(finding.clone());
+        }
+    }
     d
 }
 
@@ -171,6 +212,7 @@ mod tests {
             Asset::new(AssetKind::WebApp, "https://example.com", "http")
                 .attr("status", status)
                 .attr("tech", tech.to_vec())
+                .attr("headers_checked", true)
         };
         let old = snap(
             vec![
@@ -203,6 +245,29 @@ mod tests {
         assert_eq!(d.resolved_findings[0].title, "Missing HSTS header");
         assert_eq!(d.worst_new(), Some(Severity::High));
         assert!(diff(&new, &new).is_empty());
+    }
+
+    #[test]
+    fn legacy_header_findings_need_an_applicable_recheck() {
+        let origin = "https://example.com";
+        let finding = Finding::new("headers", Severity::Low, "Missing Content-Security-Policy")
+            .on(format!("web_app:{origin}"));
+        let old = snap(vec![], vec![finding]);
+        let asset = |content_type: &str| {
+            Asset::new(AssetKind::WebApp, origin, "http")
+                .attr("headers_checked", true)
+                .attr("headers", serde_json::json!({"content-type": content_type}))
+        };
+        for current in [
+            snap(vec![], vec![]),
+            snap(vec![asset("application/json")], vec![]),
+        ] {
+            let comparison = diff(&old, &current);
+            assert!(comparison.resolved_findings.is_empty());
+            assert_eq!(comparison.unverified_findings.len(), 1);
+        }
+        let current = snap(vec![asset("text/html; charset=utf-8")], vec![]);
+        assert_eq!(diff(&old, &current).resolved_findings.len(), 1);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Security headers and cookie flags of every web app the probe found. No traffic of its own.
 
-use crate::model::{AssetKind, Finding, Severity};
+use crate::model::{AssetKind, Finding, Observation, Severity};
 use crate::module::{Ctx, Module, ModuleInfo, Phase};
 use std::collections::BTreeMap;
 
@@ -12,7 +12,11 @@ pub fn issues(
     h: &BTreeMap<String, String>,
 ) -> Vec<(Severity, String, String, &'static str)> {
     let mut out = vec![];
-    let html = h.get("content-type").is_some_and(|c| c.contains("html"));
+    let html = h.get("content-type").is_some_and(|c| {
+        c.split(';')
+            .next()
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/html"))
+    });
     let csp = h
         .get("content-security-policy")
         .map(|c| c.to_ascii_lowercase());
@@ -34,9 +38,10 @@ pub fn issues(
     }
     if html
         && !h.contains_key("x-frame-options")
-        && !csp
-            .as_deref()
-            .is_some_and(|c| c.contains("frame-ancestors"))
+        && !csp.as_deref().is_some_and(|c| {
+            c.split(';')
+                .any(|directive| directive.split_whitespace().next() == Some("frame-ancestors"))
+        })
     {
         out.push((
             Severity::Low,
@@ -80,19 +85,93 @@ pub fn issues(
         let lc = cookie.to_ascii_lowercase();
         let missing: Vec<&str> = [("secure", https), ("httponly", true), ("samesite", true)]
             .into_iter()
-            .filter(|(flag, wanted)| *wanted && !lc.split(';').any(|p| p.trim().starts_with(flag)))
+            .filter(|(flag, wanted)| {
+                *wanted
+                    && !lc
+                        .split(';')
+                        .skip(1)
+                        .any(|p| p.split('=').next().unwrap_or("").trim() == *flag)
+            })
             .map(|(f, _)| f)
             .collect();
         if !missing.is_empty() {
             out.push((
                 Severity::Low,
                 format!("Cookie {name} without {}", missing.join(", ")),
-                cookie.chars().take(120).collect(),
+                format!("Missing attributes: {}", missing.join(", ")),
                 "Set Secure, HttpOnly and SameSite on session cookies.",
             ));
         }
     }
     out
+}
+
+pub(super) fn route_headers(headers: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let allowed = [
+        "content-type",
+        "content-security-policy",
+        "x-frame-options",
+        "x-content-type-options",
+        "set-cookie",
+    ];
+    headers
+        .iter()
+        .filter_map(|(name, value)| {
+            let name = name.to_ascii_lowercase();
+            allowed
+                .contains(&name.as_str())
+                .then(|| (name, value.clone()))
+        })
+        .collect()
+}
+
+/// Evaluate observed responses without issuing requests.
+pub(crate) fn route_findings(
+    method: &str,
+    route: &str,
+    status: u16,
+    headers: &BTreeMap<String, String>,
+) -> Vec<Finding> {
+    issues(false, &route_headers(headers))
+        .into_iter()
+        .map(|(severity, title, detail, fix)| {
+            observed_finding(severity, title, detail, fix, method, route, status)
+        })
+        .collect()
+}
+
+pub(crate) fn rule_for_title(title: &str) -> &'static str {
+    match title {
+        "Missing HSTS header" => "headers.hsts.missing",
+        "Missing Content-Security-Policy" => "headers.csp.missing",
+        "Page can be framed (clickjacking)" => "headers.framing.missing",
+        "Missing X-Content-Type-Options" => "headers.nosniff.missing",
+        title if title.starts_with("Version disclosed in ") => "headers.version.disclosed",
+        title if title.starts_with("Cookie ") => "headers.cookie.attributes",
+        _ => "headers.configuration",
+    }
+}
+
+fn observed_finding(
+    severity: Severity,
+    title: String,
+    detail: String,
+    fix: &str,
+    method: &str,
+    route: &str,
+    status: u16,
+) -> Finding {
+    let rule = rule_for_title(&title);
+    let mut finding = Finding::new("headers", severity, title)
+        .evidence(detail)
+        .fix(fix);
+    finding.observation = Some(Box::new(Observation {
+        rule: rule.into(),
+        method: method.into(),
+        route: route.into(),
+        status,
+    }));
+    finding
 }
 
 #[async_trait::async_trait]
@@ -109,6 +188,7 @@ impl Module for Headers {
 
     async fn run(&self, ctx: &Ctx) -> anyhow::Result<()> {
         let apps = ctx.assets(AssetKind::WebApp);
+        let mut checked_roots = std::collections::HashSet::new();
         let https: std::collections::HashSet<String> = apps
             .iter()
             .filter_map(|a| a.key.strip_prefix("https://").map(str::to_owned))
@@ -130,22 +210,66 @@ impl Module for Headers {
                 continue;
             };
             // Redirect responses only say where to go; judge the page they lead to.
-            if app
+            let Some(status) = app
                 .attrs
                 .get("status")
-                .and_then(|s| s.as_u64())
-                .is_some_and(|s| (300..400).contains(&s))
+                .and_then(|v| v.as_u64())
+                .and_then(|n| u16::try_from(n).ok())
+            else {
+                continue;
+            };
+            if (300..400).contains(&status) {
+                continue;
+            }
+            checked_roots.insert(app.key.clone());
+            for (sev, title, detail, fix) in issues(app.key.starts_with("https://"), &h) {
+                ctx.finding(
+                    observed_finding(sev, title, detail, fix, "GET", "/", status).on(app.id()),
+                );
+            }
+            if (200..300).contains(&status) {
+                ctx.asset(app.attr("headers_checked", true));
+            }
+        }
+        for asset in ctx.assets(AssetKind::Url) {
+            if asset.source != "http"
+                || asset.attrs.get("coverage").and_then(|v| v.as_str()) != Some("observed")
             {
                 continue;
             }
-            for (sev, title, detail, fix) in issues(app.key.starts_with("https://"), &h) {
-                ctx.finding(
-                    Finding::new("headers", sev, title)
-                        .on(app.id())
-                        .detail(detail)
-                        .fix(fix),
-                );
+            let Some(route) = asset.attrs.get("route").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Some(status) = asset
+                .attrs
+                .get("status")
+                .and_then(|v| v.as_u64())
+                .and_then(|n| u16::try_from(n).ok())
+            else {
+                continue;
+            };
+            let Some(headers) = asset
+                .attrs
+                .get("headers")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+            else {
+                continue;
+            };
+            if route == "/" {
+                let origin = asset.key.trim_end_matches('/');
+                if !checked_roots.contains(origin) {
+                    continue;
+                }
+            } else {
+                for finding in route_findings("GET", route, status, &headers) {
+                    ctx.finding(finding.on(asset.id()));
+                }
             }
+            ctx.asset(
+                asset
+                    .attr("coverage", "checked")
+                    .attr("coverage_reason", "headers_evaluated"),
+            );
         }
         Ok(())
     }

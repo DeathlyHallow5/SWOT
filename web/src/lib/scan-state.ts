@@ -1,6 +1,6 @@
 // Builds the view of one scan from its event stream (live) or its snapshot (finished).
 
-import { type Asset, type Edge, type Finding, type Snapshot, type Stamped, assetId, sevRank } from "./api";
+import { type Asset, type Edge, type Finding, type RouteCoverage, type Snapshot, type Stamped, assetId, sevRank } from "./api";
 
 export interface ModuleRun {
   name: string;
@@ -80,3 +80,26 @@ export function apply(prev: ScanState, events: Stamped[]): ScanState {
 }
 
 export const sortFindings = (f: Finding[]) => [...f].sort((a, b) => sevRank[b.severity] - sevRank[a.severity] || a.title.localeCompare(b.title));
+
+export function findingDetail(finding: Finding): string | undefined {
+  // Older snapshots stored entire cookie header lines as finding details.
+  if (!finding.observation && finding.module === "headers" && finding.title.startsWith("Cookie ")) return undefined;
+  return finding.detail;
+}
+
+
+export function scannedRoutes(snapshot: Snapshot): RouteCoverage[] {
+  return snapshot.assets.flatMap(({ kind, source, attrs }) => {
+    if (kind !== "url" || source !== "http" || typeof attrs?.route !== "string") return [];
+    const state = attrs.coverage;
+    if (state !== "checked" && state !== "observed" && state !== "unavailable" && state !== "skipped") return [];
+    return [{
+      method: "GET",
+      route: attrs.route,
+      declared: false,
+      state,
+      status: typeof attrs.status === "number" ? attrs.status : undefined,
+      reason: typeof attrs.coverage_reason === "string" ? attrs.coverage_reason : undefined,
+    }];
+  });
+}

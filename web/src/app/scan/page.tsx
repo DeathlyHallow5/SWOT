@@ -10,13 +10,14 @@ import { type Key, useFormat, useI18n } from "@/lib/i18n";
 import { apply, emptyState, fromSnapshot, type ScanState } from "@/lib/scan-state";
 import { useData } from "@/lib/use-data";
 import { Assets } from "@/components/Assets";
+import { ScanAssessment } from "@/components/Assessment";
 import { Changes } from "@/components/Changes";
 import { ErrorNote } from "@/components/ErrorNote";
 import { Findings } from "@/components/Findings";
 import { Graph } from "@/components/Graph";
 import { sevBg, StatusPill } from "@/components/Severity";
 
-type Tab = "findings" | "graph" | "assets" | "changes" | "log";
+type Tab = "findings" | "graph" | "assets" | "changes" | "log" | "assessment";
 const TABS: Tab[] = ["findings", "graph", "assets", "changes", "log"];
 
 function ScanView() {
@@ -30,6 +31,8 @@ function ScanView() {
   const [state, setState] = useState<ScanState>(emptyState);
   const [error, setError] = useState<Error | null>(null);
   const [tab, setTab] = useState<Tab>("findings");
+  const [selectedFinding, setSelectedFinding] = useState<number>();
+  const [assessmentOpened, setAssessmentOpened] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const buffer = useRef<Stamped[]>([]);
 
@@ -176,14 +179,18 @@ function ScanView() {
       <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
         <ErrorNote error={error} />
         <div role="tablist" className="mb-5 flex gap-1 overflow-x-auto border-b border-line">
-          {TABS.map((x) => {
+          {[...TABS, ...(snapshot && row?.id === id ? ["assessment" as const] : [])].map((x) => {
             const n = x === "findings" ? findings.length : x === "assets" ? state.assets.size : null;
             return (
               <button
                 key={x}
                 role="tab"
                 aria-selected={tab === x}
-                onClick={() => setTab(x)}
+                onClick={() => {
+                  setTab(x);
+                  setSelectedFinding(undefined);
+                  if (x === "assessment") setAssessmentOpened(true);
+                }}
                 className={`-mb-px whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-semibold ${tab === x ? "border-signal text-ink" : "border-transparent text-ink-3 hover:text-ink-2"}`}
               >
                 {t(`tab.${x}` as Key)} {n !== null && <span className="num text-ink-3">{n}</span>}
@@ -191,7 +198,15 @@ function ScanView() {
             );
           })}
         </div>
-        {tab === "findings" && <Findings findings={findings} assets={state.assets} />}
+        {tab === "findings" && <Findings findings={findings} assets={state.assets} referencePrefix="F" initialFinding={selectedFinding} />}
+        {assessmentOpened && snapshot && row?.id === id && (
+          <div hidden={tab !== "assessment"}>
+            <ScanAssessment key={id} scan={row} snapshot={snapshot} showFinding={(index) => {
+              setSelectedFinding(index);
+              setTab("findings");
+            }} showChanges={() => setTab("changes")} />
+          </div>
+        )}
         {tab === "graph" && <Graph assets={state.assets} edges={state.edges} findings={findings} />}
         {tab === "assets" && <Assets assets={state.assets} />}
         {tab === "changes" && (running ? <p className="text-ink-3">…</p> : <Changes id={id} />)}

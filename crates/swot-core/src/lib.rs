@@ -5,6 +5,8 @@
 //! Every network request goes through the shared [`RateLimiter`] and every discovered host through
 //! the [`Scope`] guard, so a scan never leaves the target it was started for.
 
+pub mod assessment;
+pub mod dependencies;
 pub mod diff;
 pub mod engine;
 pub mod model;

@@ -1,0 +1,35 @@
+# SWOT web header fixture
+
+Start from the repository root with `docker compose -f labs/web-headers/compose.yaml up -d`.
+The fixture publishes `http://127.0.0.1:18080/`. All response content is synthetic.
+
+| Route | Expected observation |
+| --- | --- |
+| `/` | Links to the four comparison routes and the OpenAPI document |
+| `/pages/baseline` | CSP, X-Content-Type-Options and X-Frame-Options are present |
+| `/pages/header-sample` | Those three headers are absent |
+| `/api/baseline` | Cache-Control is private, no-store |
+| `/api/cache-sample` | Cache-Control is public, max-age=60, on an intentionally public synthetic response |
+| `/openapi.json` | Lists both API operations |
+
+The cache pair validates the recorded policy. Public caching of the sample payload is expected.
+The fixture serves plain HTTP and implements GET and HEAD.
+
+Stop it with `docker compose -f labs/web-headers/compose.yaml down`.
+
+Run the fixture checks with Node.js 24 using `node --test labs/web-headers/server.test.mjs`.
+CI runs the same checks on an ephemeral loopback port. To compare scan results, see the
+[next SWOT milestones](../../docs/ROADMAP-WIP.md#следующее-обновление--аудит-приложений-и-api).
+
+## Check the SWOT assessment
+
+Open a saved scan of the fixture in SWOT and select **Assessment**. Upload
+`http://127.0.0.1:18080/openapi.json` as a downloaded JSON file and upload
+[`observations.json`](observations.json) as the observed responses. Select **Assess coverage**.
+Both declared API operations should be checked. The comparison pages are outside the API
+specification and only `/pages/header-sample` should have header findings.
+
+For your own application, provide an array of method, route, status and response headers.
+Routes are paths without queries or fragments. Include all relevant header names and values
+for each response being assessed, with cookie values removed and cookie attributes retained.
+SWOT reads the JSON locally without contacting the URLs in the document.

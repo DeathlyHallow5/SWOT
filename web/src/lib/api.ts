@@ -30,6 +30,42 @@ export interface Finding {
   asset?: string;
   evidence?: string;
   remediation?: string;
+  observation?: { rule: string; method: string; route: string; status: number };
+  classification?: { cve?: string; cwe?: string; cvss?: string; source: string };
+}
+
+export interface RouteCoverage {
+  method: string;
+  route: string;
+  declared: boolean;
+  state: "checked" | "unavailable" | "unobserved" | "observed" | "skipped";
+  status?: number;
+  reason?: string;
+}
+
+export interface Assessment {
+  routes: RouteCoverage[];
+  findings: Finding[];
+}
+
+export interface DependencyAudit {
+  components: number;
+  skipped_components: number;
+  advisories: number;
+  skipped_ranges: number;
+  matches: {
+    package: string;
+    version: string;
+    advisory: string;
+    aliases: string[];
+    basis: "explicit_version" | "semver_range";
+  }[];
+}
+
+export interface AssessmentResponse {
+  assessment: Assessment;
+  ai_enabled: boolean;
+  notes: { reference: string; text: string }[];
 }
 
 export type Event =
@@ -92,6 +128,7 @@ export interface Diff {
   changed: Change[];
   new_findings: Finding[];
   resolved_findings: Finding[];
+  unverified_findings?: Finding[];
 }
 
 export interface ModuleInfo {
@@ -170,6 +207,10 @@ export const api = {
   cancel: (id: number) => call<void>("POST", `/scans/${id}/cancel`),
   remove: (id: number) => call<void>("DELETE", `/scans/${id}`),
   diff: (id: number, against?: number) => call<{ against: number; diff: Diff }>("GET", `/scans/${id}/diff${against ? `?against=${against}` : ""}`),
+  auditDependencies: (inventory: string, advisories: string) =>
+    call<DependencyAudit>("POST", "/dependencies/audit", { inventory, advisories }),
+  assessment: (id: number, input: { openapi?: unknown; observations?: unknown; ai?: boolean; language: string }) =>
+    call<AssessmentResponse>("POST", `/scans/${id}/assessment`, input),
   settings: () => call<Settings>("GET", "/settings"),
   saveKeys: (keys: Record<string, string | null>) => call<Settings>("PUT", "/settings", { keys }),
 };

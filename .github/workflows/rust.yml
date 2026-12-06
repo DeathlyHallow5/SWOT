@@ -12,6 +12,17 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --locked -p swot
+      - run: node --test labs/web-headers/server.test.mjs labs/web-headers/scanner.test.mjs
+
   web:
     runs-on: ubuntu-latest
     defaults:

@@ -114,6 +114,26 @@ pub struct Finding {
     pub evidence: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub remediation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<Box<Observation>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classification: Option<Box<Classification>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Classification {
+    pub cve: Option<String>,
+    pub cwe: Option<String>,
+    pub cvss: Option<String>,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Observation {
+    pub rule: String,
+    pub method: String,
+    pub route: String,
+    pub status: u16,
 }
 
 impl Finding {
@@ -126,6 +146,8 @@ impl Finding {
             asset: None,
             evidence: None,
             remediation: String::new(),
+            observation: None,
+            classification: None,
         }
     }
 

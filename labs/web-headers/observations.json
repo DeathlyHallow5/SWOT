@@ -1,0 +1,39 @@
+[
+  {
+    "method": "GET",
+    "route": "/pages/baseline",
+    "status": 200,
+    "headers": {
+      "Content-Type": "text/html; charset=utf-8",
+      "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+      "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "DENY"
+    }
+  },
+  {
+    "method": "GET",
+    "route": "/pages/header-sample",
+    "status": 200,
+    "headers": { "Content-Type": "text/html; charset=utf-8" }
+  },
+  {
+    "method": "GET",
+    "route": "/api/baseline",
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "private, no-store"
+    }
+  },
+  {
+    "method": "GET",
+    "route": "/api/cache-sample",
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "public, max-age=60"
+    }
+  }
+]
