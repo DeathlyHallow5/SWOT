@@ -1,0 +1,302 @@
+# SWOT signatures. Each one names the paths to request and what the response must contain.
+# A signature needs at least one body or header matcher, so a soft-404 page never matches.
+#
+#   id, name, category      identity and grouping ("admin-panel", "exposure", "api", …)
+#   severity                info | low | medium | high | critical
+#   paths                   requested relative to every web app origin
+#   status                  allowed status codes (any if empty)
+#   body_all / body_any     substrings that must all / at least one appear in the body
+#   headers                 header name -> substring (case-insensitive)
+#   version                 regex over headers and body; first group is the version
+#
+# Format inspired by the signature catalogue of Vardagenkali/hacknation.
+
+[[signature]]
+id = "grafana"
+name = "Grafana"
+category = "admin-panel"
+severity = "medium"
+paths = ["/login"]
+status = [200]
+body_any = ['<title>Grafana</title>', 'grafana-app', '"appSubUrl"']
+version = '"version":"(\d+\.\d+\.\d+)"'
+fix = "Keep Grafana behind VPN or SSO and disable anonymous access."
+
+[[signature]]
+id = "jenkins"
+name = "Jenkins"
+category = "admin-panel"
+severity = "medium"
+paths = ["/login"]
+headers = { "x-jenkins" = "" }
+version = 'x-jenkins: ([\d.]+)'
+fix = "Expose Jenkins only through VPN or SSO."
+
+[[signature]]
+id = "kibana"
+name = "Kibana"
+category = "admin-panel"
+severity = "medium"
+paths = ["/app/home", "/login"]
+headers = { "kbn-name" = "" }
+version = 'kbn-version: ([\d.]+)'
+fix = "Require authentication in front of Kibana."
+
+[[signature]]
+id = "phpmyadmin"
+name = "phpMyAdmin"
+category = "admin-panel"
+severity = "medium"
+paths = ["/phpmyadmin/", "/pma/"]
+status = [200]
+body_any = ['<title>phpMyAdmin', 'pma_password']
+version = 'PMA_VERSION:"([\d.]+)"'
+fix = "Remove phpMyAdmin from the public site or restrict it by IP."
+
+[[signature]]
+id = "adminer"
+name = "Adminer"
+category = "admin-panel"
+severity = "medium"
+paths = ["/adminer.php"]
+status = [200]
+body_all = ['Adminer']
+body_any = ['adminer.org', 'name="auth[driver]"']
+version = '<span class="version">([\d.]+)'
+fix = "Delete adminer.php from the web root."
+
+[[signature]]
+id = "tomcat-manager"
+name = "Apache Tomcat Manager"
+category = "admin-panel"
+severity = "high"
+paths = ["/manager/html"]
+status = [401, 403]
+headers = { "www-authenticate" = "Tomcat Manager" }
+fix = "Disable the manager app or restrict it to localhost."
+
+[[signature]]
+id = "wordpress-login"
+name = "WordPress login"
+category = "admin-panel"
+severity = "info"
+paths = ["/wp-login.php"]
+status = [200]
+body_all = ['wp-submit']
+fix = "Protect wp-login.php with rate limiting and 2FA."
+
+[[signature]]
+id = "joomla-admin"
+name = "Joomla administrator"
+category = "admin-panel"
+severity = "low"
+paths = ["/administrator/"]
+status = [200]
+body_all = ['Joomla']
+body_any = ['mod-login-username', 'form-login']
+fix = "Restrict /administrator/ by IP and enable 2FA."
+
+[[signature]]
+id = "gitlab"
+name = "GitLab"
+category = "admin-panel"
+severity = "info"
+paths = ["/users/sign_in"]
+status = [200]
+body_any = ['content="GitLab"', 'gl-page-title', 'GitLab Community Edition', 'GitLab Enterprise Edition']
+fix = "Disable public sign-up and keep GitLab patched."
+
+[[signature]]
+id = "portainer"
+name = "Portainer"
+category = "admin-panel"
+severity = "high"
+paths = ["/"]
+status = [200]
+body_all = ['Portainer']
+body_any = ['portainer.io', 'ng-app="portainer"']
+fix = "Portainer controls the Docker host: expose it only through VPN."
+
+[[signature]]
+id = "rabbitmq"
+name = "RabbitMQ Management"
+category = "admin-panel"
+severity = "medium"
+paths = ["/"]
+status = [200]
+body_all = ['RabbitMQ Management']
+fix = "Restrict the management UI and change default credentials."
+
+[[signature]]
+id = "prometheus"
+name = "Prometheus"
+category = "exposure"
+severity = "medium"
+paths = ["/graph"]
+status = [200]
+body_all = ['Prometheus Time Series']
+fix = "Prometheus has no authentication: put it behind a proxy with auth."
+
+[[signature]]
+id = "elasticsearch-open"
+name = "Elasticsearch without authentication"
+category = "exposure"
+severity = "high"
+paths = ["/"]
+status = [200]
+body_all = ['"cluster_name"', 'You Know, for Search']
+version = '"number"\s*:\s*"([\d.]+)"'
+fix = "Enable Elasticsearch security and never expose port 9200 publicly."
+
+[[signature]]
+id = "kubernetes-dashboard"
+name = "Kubernetes Dashboard"
+category = "admin-panel"
+severity = "high"
+paths = ["/"]
+status = [200]
+body_all = ['Kubernetes Dashboard']
+fix = "Expose the dashboard only via kubectl proxy."
+
+[[signature]]
+id = "keycloak-admin"
+name = "Keycloak admin console"
+category = "admin-panel"
+severity = "low"
+paths = ["/admin/", "/auth/admin/"]
+status = [200]
+body_any = ['keycloak.v2', 'Keycloak Administration', 'kc-header']
+fix = "Restrict the Keycloak admin console to an internal network."
+
+[[signature]]
+id = "minio-console"
+name = "MinIO Console"
+category = "admin-panel"
+severity = "medium"
+paths = ["/login", "/"]
+status = [200]
+body_all = ['MinIO']
+body_any = ['MinIO Console', 'minio-console']
+fix = "Restrict the MinIO console and rotate default keys."
+
+[[signature]]
+id = "pgadmin"
+name = "pgAdmin"
+category = "admin-panel"
+severity = "medium"
+paths = ["/login", "/browser/"]
+status = [200]
+body_any = ['<title>pgAdmin', 'pgAdmin 4']
+fix = "Keep pgAdmin on an internal network."
+
+[[signature]]
+id = "solr-admin"
+name = "Apache Solr admin"
+category = "admin-panel"
+severity = "high"
+paths = ["/solr/"]
+status = [200]
+body_all = ['Solr Admin']
+fix = "Enable Solr authentication and restrict the admin UI."
+
+[[signature]]
+id = "zabbix"
+name = "Zabbix"
+category = "admin-panel"
+severity = "low"
+paths = ["/zabbix/", "/"]
+status = [200]
+body_all = ['Zabbix']
+body_any = ['zabbix.php', 'Zabbix SIA']
+fix = "Restrict the Zabbix frontend and change the default Admin password."
+
+[[signature]]
+id = "webmin"
+name = "Webmin"
+category = "admin-panel"
+severity = "medium"
+paths = ["/"]
+body_any = ['<title>Login to Webmin', 'Webmin server on']
+headers = { "server" = "MiniServ" }
+fix = "Restrict Webmin to an internal network."
+
+[[signature]]
+id = "roundcube"
+name = "Roundcube Webmail"
+category = "webmail"
+severity = "info"
+paths = ["/", "/roundcube/", "/webmail/"]
+status = [200]
+body_all = ['Roundcube Webmail']
+version = '"rcversion"\s*:\s*(\d+)'
+fix = "Keep Roundcube patched; it is a frequent target."
+
+[[signature]]
+id = "sonarqube"
+name = "SonarQube"
+category = "admin-panel"
+severity = "low"
+paths = ["/api/server/version", "/"]
+status = [200]
+body_any = ['<title>SonarQube']
+fix = "Require login for SonarQube projects (force authentication)."
+
+[[signature]]
+id = "swagger-ui"
+name = "Swagger UI"
+category = "api"
+severity = "info"
+paths = ["/swagger-ui/", "/swagger-ui.html", "/api/docs/", "/docs"]
+status = [200]
+body_any = ['swagger-ui', 'SwaggerUIBundle']
+fix = "Do not publish API docs for internal APIs."
+
+[[signature]]
+id = "openapi-json"
+name = "OpenAPI document"
+category = "api"
+severity = "info"
+paths = ["/openapi.json", "/v3/api-docs", "/swagger.json", "/v2/api-docs"]
+status = [200]
+body_any = ['"openapi"', '"swagger"']
+body_all = ['"paths"']
+fix = "Review which endpoints the public API document reveals."
+
+[[signature]]
+id = "graphql"
+name = "GraphQL endpoint"
+category = "api"
+severity = "info"
+paths = ["/graphql", "/api/graphql"]
+body_any = ['Must provide query string', 'GET query missing', '"errors":[{"message"', 'GraphiQL']
+fix = "Disable introspection in production and enforce query depth limits."
+
+[[signature]]
+id = "directory-listing"
+name = "Directory listing"
+category = "exposure"
+severity = "low"
+paths = ["/"]
+status = [200]
+body_any = ['<title>Index of /', '<title>Directory listing for /']
+fix = "Disable directory listing (autoindex off / Options -Indexes)."
+
+[[signature]]
+id = "debug-django"
+name = "Django debug page"
+category = "exposure"
+severity = "medium"
+paths = ["/swot-404-check"]
+status = [404]
+body_all = ["You're seeing this error because you have", 'DEBUG = True']
+fix = "Set DEBUG = False in production."
+
+[[signature]]
+id = "debug-laravel"
+name = "Laravel debug mode"
+category = "exposure"
+severity = "medium"
+paths = ["/swot-404-check"]
+body_any = ['Whoops! There was an error', 'ignition-', 'Illuminate\']
+body_all = ['laravel']
+fix = "Set APP_DEBUG=false in production."

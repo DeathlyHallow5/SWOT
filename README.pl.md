@@ -1,0 +1,58 @@
+# SWOT 3
+
+[English](README.md) · [Русский](README.ru.md)
+
+SWOT zbiera informacje o witrynach i domenach. CLI w Rust i wbudowany panel pokazują zasoby, problemy z konfiguracją, dowody i zmiany między skanami. Sprawdzaj własne zasoby lub cele, na których testowanie masz zgodę.
+
+## Panel
+
+![Widok główny z danymi demonstracyjnymi](docs/overview.png)
+
+![Ustalenia z danymi demonstracyjnymi](docs/scan.png)
+
+## Uruchomienie w Dockerze
+
+Ustaw prywatny `SWOT_TOKEN` w powłoce albo skopiuj `.env.example` do `.env` i wpisz go w tym pliku.
+
+```sh
+docker compose up --build -d
+```
+
+Otwórz <http://127.0.0.1:8484> i wpisz token w **Ustawieniach**. Historia jest zapisywana w wolumenie `swot-data`. Zatrzymaj kontener poleceniem `docker compose down`.
+
+## Uruchomienie gotowej wersji
+
+Pobierz archiwum odpowiednie dla swojej platformy z [wydań GitHuba](https://github.com/DeathlyHallow5/SWOT/releases), rozpakuj je i uruchom program w jego katalogu.
+
+```sh
+./swot serve --db swot.db
+```
+
+W systemie Windows użyj `swot.exe`. Panel jest dostępny pod adresem <http://127.0.0.1:8484>. Nasłuchiwanie poza adresem lokalnym wymaga tokena.
+
+## Skany i raporty
+
+Panel pokazuje zdarzenia na żywo, graf zasobów, ustalenia z dowodami, historię skanów i porównania. Otwórz zapisany skan i wybierz **Pobierz raport HTML**. W przeglądarce wybierz drukowanie, a następnie zapisz pobrany raport jako PDF.
+
+```sh
+./swot modules
+./swot scan example.test --out scan.json
+./swot diff old.json scan.json --fail-on high
+```
+
+Zastąp `example.test` celem, który masz zgodę testować. Adresy prywatne są domyślnie blokowane. Dla odizolowanego środowiska podaj jego adres HTTP z portem i użyj `--allow-private --skip ports`.
+
+## Kompilacja ze źródeł
+
+Potrzebujesz Node.js 24 i aktualnego stabilnego Rusta. Zbuduj panel przed kompilacją programu.
+
+```sh
+npm ci --prefix web
+npm run build --prefix web
+cargo build --locked --release -p swot
+cargo test --locked --workspace
+```
+
+SWOT 2 w Pythonie jest dostępny w [historii repozytorium](https://github.com/DeathlyHallow5/SWOT/tree/047839a). SWOT 3 używa własnej bazy SQLite.
+
+Licencja GPL-3.0-or-later. Inspiracją dla panelu był interfejs Attack Surface Intelligence autorstwa Vardagenkali.

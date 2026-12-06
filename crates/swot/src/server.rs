@@ -1,0 +1,546 @@
+//! HTTP API: start and follow scans, browse history, compare scans, manage API keys.
+//!
+//! Listens on localhost by default. On any other address a bearer token is required (also accepted
+//! as `?token=` for EventSource). Private targets are refused unless the server itself was started
+//! with `--allow-private`, so an exposed instance can't be turned into an SSRF proxy.
+
+use crate::db::{Db, ScanRow};
+use crate::runner::{self, ScanOptions};
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures::stream::{self, Stream, StreamExt};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap};
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex};
+use swot_core::Target;
+use swot_core::diff::diff;
+use swot_core::model::Stamped;
+use swot_core::scanners::{self, sources};
+use tokio::sync::{broadcast, mpsc};
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_util::sync::CancellationToken;
+
+pub struct Config {
+    pub allow_private: bool,
+    pub max_rate: u32,
+    pub token: Option<String>,
+}
+
+struct Live {
+    cancel: CancellationToken,
+    events: broadcast::Sender<Stamped>,
+}
+
+pub struct App {
+    db: Db,
+    cfg: Config,
+    live: Mutex<HashMap<i64, Live>>,
+}
+
+type S = State<Arc<App>>;
+
+pub struct ApiError(StatusCode, String);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(e: anyhow::Error) -> Self {
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"))
+    }
+}
+
+fn bad(msg: impl Into<String>) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, msg.into())
+}
+
+fn not_found() -> ApiError {
+    ApiError(StatusCode::NOT_FOUND, "not found".into())
+}
+
+type R<T> = Result<T, ApiError>;
+
+pub fn app(db: Db, cfg: Config) -> Arc<App> {
+    Arc::new(App {
+        db,
+        cfg,
+        live: Mutex::default(),
+    })
+}
+
+pub fn router(app: Arc<App>) -> Router {
+    let api = Router::new()
+        .route(
+            "/health",
+            get(|| async { Json(json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") })) }),
+        )
+        .route("/modules", get(modules))
+        .route("/scans", get(list_scans).post(start_scan))
+        .route("/scans/{id}", get(get_scan).delete(delete_scan))
+        .route("/scans/{id}/cancel", post(cancel_scan))
+        .route("/scans/{id}/events", get(events))
+        .route("/scans/{id}/diff", get(scan_diff))
+        .route("/targets", get(targets))
+        .route("/settings", get(get_settings).put(put_settings))
+        .route_layer(middleware::from_fn_with_state(app.clone(), auth));
+    Router::new()
+        .nest("/api", api)
+        .fallback(crate::ui::serve)
+        .with_state(app)
+}
+
+async fn auth(State(app): S, req: Request, next: Next) -> Response {
+    let Some(token) = &app.cfg.token else {
+        return next.run(req).await;
+    };
+    let bearer = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    let query = req.uri().query().and_then(|q| url_param(q, "token"));
+    if bearer == Some(token.as_str()) || query.as_deref() == Some(token.as_str()) {
+        next.run(req).await
+    } else {
+        ApiError(StatusCode::UNAUTHORIZED, "missing or wrong token".into()).into_response()
+    }
+}
+
+fn url_param(query: &str, name: &str) -> Option<String> {
+    url::form_urlencoded::parse(query.as_bytes())
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.into_owned())
+}
+
+async fn modules(State(app): S) -> Json<Value> {
+    let keys = keys(&app);
+    let list: Vec<Value> = scanners::all()
+        .iter()
+        .map(|m| {
+            let i = m.info();
+            json!({
+                "name": i.name, "phase": i.phase, "description": i.description, "active": i.active,
+                "needs_key": i.needs_key, "ready": i.needs_key.is_none_or(|k| keys.contains_key(k)),
+            })
+        })
+        .collect();
+    Json(json!(list))
+}
+
+fn keys(app: &App) -> BTreeMap<String, String> {
+    let mut k = runner::env_keys();
+    for s in sources::ALL {
+        if let Ok(Some(v)) = app.db.setting(&format!("key.{}", s.key_name())) {
+            k.insert(s.key_name().to_string(), v);
+        }
+    }
+    k
+}
+
+async fn start_scan(
+    State(app): S,
+    Json(opts): Json<ScanOptions>,
+) -> R<(StatusCode, Json<ScanRow>)> {
+    if opts.allow_private && !app.cfg.allow_private {
+        return Err(bad(
+            "private targets are disabled on this server (start it with --allow-private)",
+        ));
+    }
+    if opts.rate == 0 || opts.rate > app.cfg.max_rate {
+        return Err(bad(format!(
+            "rate must be between 1 and {}",
+            app.cfg.max_rate
+        )));
+    }
+    let target = Target::parse(&opts.target, opts.allow_private).map_err(|e| bad(e.to_string()))?;
+    let modules = runner::modules(&opts.only, &opts.skip, &[]).map_err(|e| bad(e.to_string()))?;
+    let id = app.db.create_scan(
+        &target.host,
+        &serde_json::to_value(&opts).unwrap_or_default(),
+    )?;
+    let cancel = CancellationToken::new();
+    let (btx, _) = broadcast::channel(4096);
+    app.live.lock().expect("live").insert(
+        id,
+        Live {
+            cancel: cancel.clone(),
+            events: btx.clone(),
+        },
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel::<Stamped>();
+    let keys = keys(&app);
+    let a = app.clone();
+    tokio::spawn(async move {
+        let store = {
+            let a = a.clone();
+            tokio::spawn(async move {
+                while let Some(e) = rx.recv().await {
+                    if let Err(err) = a.db.add_event(id, &e) {
+                        tracing::warn!("scan {id}: storing event failed: {err:#}");
+                    }
+                    let _ = btx.send(e);
+                }
+            })
+        };
+        let snap = runner::run(
+            target,
+            opts.allow_private,
+            opts.rate,
+            modules,
+            keys,
+            cancel.clone(),
+            tx,
+        )
+        .await;
+        let _ = store.await;
+        let status = if cancel.is_cancelled() {
+            "cancelled"
+        } else {
+            "done"
+        };
+        if let Err(e) = a.db.finish_scan(id, status, &snap) {
+            tracing::error!("scan {id}: saving result failed: {e:#}");
+        }
+        // Dropping the sender ends every live event stream of this scan.
+        a.live.lock().expect("live").remove(&id);
+    });
+    let row = app.db.scan(id)?.ok_or_else(not_found)?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+#[derive(Deserialize)]
+struct ListQ {
+    target: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn list_scans(State(app): S, Query(q): Query<ListQ>) -> R<Json<Vec<ScanRow>>> {
+    Ok(Json(app.db.scans(
+        q.target.as_deref(),
+        q.limit.unwrap_or(100).clamp(1, 1000),
+    )?))
+}
+
+async fn get_scan(State(app): S, Path(id): Path<i64>) -> R<Json<Value>> {
+    let row = app.db.scan(id)?.ok_or_else(not_found)?;
+    let snap = app.db.snapshot(id)?;
+    Ok(Json(json!({ "scan": row, "snapshot": snap })))
+}
+
+async fn delete_scan(State(app): S, Path(id): Path<i64>) -> R<StatusCode> {
+    if app.db.delete_scan(id)? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError(
+            StatusCode::CONFLICT,
+            "scan is running or does not exist".into(),
+        ))
+    }
+}
+
+async fn cancel_scan(State(app): S, Path(id): Path<i64>) -> R<StatusCode> {
+    match app.live.lock().expect("live").get(&id) {
+        Some(l) => {
+            l.cancel.cancel();
+            Ok(StatusCode::ACCEPTED)
+        }
+        None => Err(ApiError(StatusCode::CONFLICT, "scan is not running".into())),
+    }
+}
+
+#[derive(Deserialize)]
+struct EventsQ {
+    after: Option<u64>,
+}
+
+/// Replay stored events after `after` (or `Last-Event-ID`), then follow the live scan until it ends.
+async fn events(
+    State(app): S,
+    Path(id): Path<i64>,
+    Query(q): Query<EventsQ>,
+    headers: axum::http::HeaderMap,
+) -> R<Sse<impl Stream<Item = Result<SseEvent, Infallible>>>> {
+    app.db.scan(id)?.ok_or_else(not_found)?;
+    let after = q
+        .after
+        .or_else(|| {
+            headers
+                .get("last-event-id")
+                .and_then(|v| v.to_str().ok()?.parse().ok())
+        })
+        .unwrap_or(0);
+    // Subscribe before reading the backlog so nothing falls between the two.
+    let live = app
+        .live
+        .lock()
+        .expect("live")
+        .get(&id)
+        .map(|l| l.events.subscribe());
+    let stored = app.db.events_after(id, after)?;
+    let last = stored
+        .last()
+        .and_then(|b| serde_json::from_str::<Value>(b).ok()?.get("seq")?.as_u64())
+        .unwrap_or(after);
+    let backlog = stream::iter(stored.into_iter().map(|b| {
+        let seq = serde_json::from_str::<Value>(&b)
+            .ok()
+            .and_then(|v| v.get("seq")?.as_u64())
+            .unwrap_or(0);
+        Ok(SseEvent::default().id(seq.to_string()).data(b))
+    }));
+    let follow = match live {
+        Some(rx) => BroadcastStream::new(rx)
+            .filter_map(move |e| async move {
+                let e = e.ok()?;
+                (e.seq > last).then(|| {
+                    Ok(SseEvent::default()
+                        .id(e.seq.to_string())
+                        .data(serde_json::to_string(&e).unwrap_or_default()))
+                })
+            })
+            .boxed(),
+        None => stream::empty().boxed(),
+    };
+    let end = stream::once(async { Ok(SseEvent::default().event("end").data("{}")) });
+    Ok(Sse::new(backlog.chain(follow).chain(end)).keep_alive(KeepAlive::default()))
+}
+
+#[derive(Deserialize)]
+struct DiffQ {
+    against: Option<i64>,
+}
+
+async fn scan_diff(State(app): S, Path(id): Path<i64>, Query(q): Query<DiffQ>) -> R<Json<Value>> {
+    let new = app.db.snapshot(id)?.ok_or_else(not_found)?;
+    let against = match q.against {
+        Some(a) => a,
+        None => app.db.previous(id)?.ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                "no earlier finished scan of this target".into(),
+            )
+        })?,
+    };
+    let old = app.db.snapshot(against)?.ok_or_else(not_found)?;
+    Ok(Json(
+        json!({ "against": against, "diff": diff(&old, &new) }),
+    ))
+}
+
+async fn targets(State(app): S) -> R<Json<Value>> {
+    Ok(Json(json!(app.db.targets()?)))
+}
+
+fn mask(v: &str) -> String {
+    let n = v.chars().count();
+    if n <= 8 {
+        "•".repeat(n)
+    } else {
+        format!(
+            "{}…{}",
+            v.chars().take(4).collect::<String>(),
+            v.chars().skip(n - 4).collect::<String>()
+        )
+    }
+}
+
+async fn get_settings(State(app): S) -> R<Json<Value>> {
+    let env = runner::env_keys();
+    let mut keys = serde_json::Map::new();
+    for s in sources::ALL {
+        let name = s.key_name();
+        let stored = app.db.setting(&format!("key.{name}"))?;
+        let v = match (&stored, env.get(name)) {
+            (Some(v), _) => json!({ "set": true, "source": "settings", "hint": mask(v) }),
+            (None, Some(v)) => json!({ "set": true, "source": "environment", "hint": mask(v) }),
+            (None, None) => json!({ "set": false }),
+        };
+        keys.insert(name.to_string(), v);
+    }
+    Ok(Json(
+        json!({ "keys": keys, "allow_private": app.cfg.allow_private, "max_rate": app.cfg.max_rate }),
+    ))
+}
+
+#[derive(Deserialize)]
+struct SettingsIn {
+    keys: BTreeMap<String, Option<String>>,
+}
+
+async fn put_settings(State(app): S, Json(s): Json<SettingsIn>) -> R<Json<Value>> {
+    for (name, value) in &s.keys {
+        if !sources::ALL.iter().any(|x| x.key_name() == name) {
+            return Err(bad(format!("unknown key {name}")));
+        }
+        app.db
+            .set_setting(&format!("key.{name}"), value.as_deref().map(str::trim))?;
+    }
+    get_settings(State(app)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request as HttpRequest;
+    use tower::ServiceExt;
+
+    fn test_app(token: Option<&str>) -> Router {
+        router(app(
+            Db::memory().unwrap(),
+            Config {
+                allow_private: true,
+                max_rate: 100,
+                token: token.map(str::to_owned),
+            },
+        ))
+    }
+
+    async fn call(r: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let mut req = HttpRequest::builder().method(method).uri(uri);
+        if body.is_some() {
+            req = req.header("content-type", "application/json");
+        }
+        let resp = r
+            .clone()
+            .oneshot(
+                req.body(body.map(|b| Body::from(b.to_string())).unwrap_or_default())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn token_is_enforced() {
+        let r = test_app(Some("s3cret"));
+        assert_eq!(
+            call(&r, "GET", "/api/health", None).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(&r, "GET", "/api/health?token=s3cret", None).await.0,
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn validates_scan_requests() {
+        let r = test_app(None);
+        let (s, v) = call(
+            &r,
+            "POST",
+            "/api/scans",
+            Some(json!({ "target": "ftp://x" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+        let (s, _) = call(
+            &r,
+            "POST",
+            "/api/scans",
+            Some(json!({ "target": "example.com", "rate": 5000 })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let (s, _) = call(
+            &r,
+            "POST",
+            "/api/scans",
+            Some(json!({ "target": "example.com", "only": ["nope"] })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn runs_a_scan_and_stores_it() {
+        let r = test_app(None);
+        let (s, v) = call(
+            &r,
+            "POST",
+            "/api/scans",
+            Some(json!({ "target": "127.0.0.1", "allow_private": true, "only": ["seed"] })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        let id = v["id"].as_i64().unwrap();
+        let mut done = Value::Null;
+        for _ in 0..50 {
+            let (_, v) = call(&r, "GET", &format!("/api/scans/{id}"), None).await;
+            if v["scan"]["status"] == "done" {
+                done = v;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(done["snapshot"]["assets"][0]["key"], "127.0.0.1");
+        assert_eq!(done["scan"]["counts"]["assets"], 1);
+        let (_, t) = call(&r, "GET", "/api/targets", None).await;
+        assert_eq!(t[0]["target"], "127.0.0.1");
+        // Second scan, then diff against the first.
+        let (_, v2) = call(
+            &r,
+            "POST",
+            "/api/scans",
+            Some(json!({ "target": "127.0.0.1", "allow_private": true, "only": ["seed"] })),
+        )
+        .await;
+        let id2 = v2["id"].as_i64().unwrap();
+        for _ in 0..50 {
+            if call(&r, "GET", &format!("/api/scans/{id2}"), None).await.1["scan"]["status"]
+                == "done"
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let (s, d) = call(&r, "GET", &format!("/api/scans/{id2}/diff"), None).await;
+        assert_eq!((s, d["against"].as_i64()), (StatusCode::OK, Some(id)));
+        assert_eq!(d["diff"]["new_assets"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[tokio::test]
+    async fn settings_mask_keys() {
+        let r = test_app(None);
+        let (s, v) = call(
+            &r,
+            "PUT",
+            "/api/settings",
+            Some(json!({ "keys": { "shodan": "ABCDEFGHIJKLMNOP" } })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(v["keys"]["shodan"]["hint"], "ABCD…MNOP");
+        assert!(!v.to_string().contains("EFGHIJKL"));
+        assert_eq!(
+            call(
+                &r,
+                "PUT",
+                "/api/settings",
+                Some(json!({ "keys": { "bogus": "x" } }))
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+}
