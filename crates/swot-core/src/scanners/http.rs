@@ -91,12 +91,30 @@ impl Module for Http {
     }
 }
 
+/// Web ports the port scan found on `ip`, besides 80 and 443.
+fn extra_web_ports(ctx: &Ctx, ip: IpAddr) -> Vec<u16> {
+    let ip_id = asset_id(AssetKind::Ip, &ip.to_string());
+    ctx.with_graph(|g| {
+        let mut v: Vec<u16> = g
+            .edges
+            .iter()
+            .filter(|e| e.from == ip_id && e.rel == "has_port")
+            .filter_map(|e| g.assets.get(&e.to))
+            .filter(|a| a.attrs.get("web").and_then(|w| w.as_bool()) == Some(true))
+            .filter_map(|a| a.attrs.get("port")?.as_u64())
+            .filter_map(|p| u16::try_from(p).ok())
+            .filter(|p| *p != 80 && *p != 443)
+            .collect();
+        v.sort_unstable();
+        v
+    })
+}
+
 async fn probe_host(ctx: &Ctx, host: &str, ip: IpAddr) {
     let Ok(client) = net::target_client(host, ip) else {
         return;
     };
     let t = ctx.scope.target();
-    let port = if host == t.host { t.port } else { None };
     let host_id = match t.kind {
         TargetKind::Ip => asset_id(AssetKind::Ip, host),
         TargetKind::Domain if host == t.host => asset_id(AssetKind::Domain, host),
@@ -107,87 +125,110 @@ async fn probe_host(ctx: &Ctx, host: &str, ip: IpAddr) {
     } else {
         host.to_string()
     };
-    let mut seen: BTreeMap<&str, u16> = BTreeMap::new();
-    let mut https_location = None;
-    for scheme in ["https", "http"] {
-        let origin = match port {
-            Some(p) => format!("{scheme}://{url_host}:{p}"),
-            None => format!("{scheme}://{url_host}"),
-        };
-        if ctx.throttle().await.is_err() {
-            return;
-        }
-        let Some(p) = get(&client, &format!("{origin}/"), None).await else {
-            continue;
-        };
-        seen.insert(scheme, p.status);
-        let location = p.headers.get("location").cloned();
-        if scheme == "http" {
-            https_location = location.clone();
-        }
-        let techs = fingerprint::detect(&p.headers, &p.body);
-        let mut app = Asset::new(AssetKind::WebApp, origin.clone(), "http")
-            .attr("status", p.status)
-            .attr("ip", ip.to_string())
-            .attr(
-                "headers",
-                serde_json::to_value(&p.headers).unwrap_or_default(),
-            )
-            .attr(
-                "tech",
-                techs.iter().map(fingerprint::Tech::key).collect::<Vec<_>>(),
-            );
-        if let Some(t) = title(&p.body) {
-            app = app
-                .attr("title", t.clone())
-                .label(format!("{origin} · {t}"));
-        }
-        if let Some(l) = &location {
-            app = app.attr("location", l.clone());
-        }
-        let Some(app_id) = ctx.asset(app) else {
-            continue;
-        };
-        ctx.edge(&host_id, &app_id, "serves");
-        for t in &techs {
-            let key = t.key();
-            let label = t
-                .version
-                .as_ref()
-                .map(|v| format!("{} {v}", t.name))
-                .unwrap_or_else(|| t.name.clone());
-            if let Some(tid) = ctx.asset(
-                Asset::new(AssetKind::Technology, key, "http")
-                    .label(label)
-                    .attr("category", t.category),
-            ) {
-                ctx.edge(&app_id, &tid, "uses");
+    let default_port = if host == t.host { t.port } else { None };
+    let mut ports = vec![default_port];
+    ports.extend(
+        extra_web_ports(ctx, ip)
+            .into_iter()
+            .filter(|p| Some(*p) != default_port)
+            .map(Some),
+    );
+    for (i, port) in ports.into_iter().enumerate() {
+        let mut seen: BTreeMap<&str, (u16, Option<String>)> = BTreeMap::new();
+        for scheme in ["https", "http"] {
+            let origin = match port {
+                Some(p) => format!("{scheme}://{url_host}:{p}"),
+                None => format!("{scheme}://{url_host}"),
+            };
+            if let Some(r) = probe_origin(ctx, &client, &host_id, &origin, host, ip).await {
+                seen.insert(scheme, r);
+            }
+            if ctx.is_cancelled() {
+                return;
             }
         }
-        if let Some(der) = &p.cert {
-            certificate(ctx, host, &app_id, der);
+        // On a non-default port a service speaks one scheme; only judge redirects on the main one.
+        if i > 0 {
+            continue;
         }
-        cors(ctx, &client, &origin, &app_id).await;
+        let redirects_to_https = seen
+            .get("http")
+            .and_then(|(_, l)| l.as_deref())
+            .is_some_and(|l| l.starts_with("https://") || l.starts_with("//"));
+        if seen.get("https").is_some_and(|(s, _)| *s < 400)
+            && seen.get("http").is_some_and(|(s, _)| *s < 300)
+            && !redirects_to_https
+        {
+            ctx.finding(
+                Finding::new(
+                    "http",
+                    Severity::Low,
+                    "HTTP is served without a redirect to HTTPS",
+                )
+                .on(host_id.clone())
+                .detail(format!(
+                    "http://{url_host}/ answers with content instead of redirecting."
+                ))
+                .fix("Redirect every plain-HTTP request to HTTPS and enable HSTS."),
+            );
+        }
     }
-    let redirects_to_https =
-        https_location.is_some_and(|l| l.starts_with("https://") || l.starts_with("//"));
-    if seen.get("https").is_some_and(|s| *s < 400)
-        && seen.get("http").is_some_and(|s| *s < 300)
-        && !redirects_to_https
-    {
-        ctx.finding(
-            Finding::new(
-                "http",
-                Severity::Low,
-                "HTTP is served without a redirect to HTTPS",
-            )
-            .on(host_id)
-            .detail(format!(
-                "http://{url_host}/ answers with content instead of redirecting."
-            ))
-            .fix("Redirect every plain-HTTP request to HTTPS and enable HSTS."),
+}
+
+/// Probe one origin; returns its status and `Location` if it answered.
+async fn probe_origin(
+    ctx: &Ctx,
+    client: &reqwest::Client,
+    host_id: &str,
+    origin: &str,
+    host: &str,
+    ip: IpAddr,
+) -> Option<(u16, Option<String>)> {
+    ctx.throttle().await.ok()?;
+    let p = get(client, &format!("{origin}/"), None).await?;
+    let location = p.headers.get("location").cloned();
+    let techs = fingerprint::detect(&p.headers, &p.body);
+    let mut app = Asset::new(AssetKind::WebApp, origin.to_string(), "http")
+        .attr("status", p.status)
+        .attr("ip", ip.to_string())
+        .attr(
+            "headers",
+            serde_json::to_value(&p.headers).unwrap_or_default(),
+        )
+        .attr(
+            "tech",
+            techs.iter().map(fingerprint::Tech::key).collect::<Vec<_>>(),
         );
+    if let Some(t) = title(&p.body) {
+        app = app
+            .attr("title", t.clone())
+            .label(format!("{origin} · {t}"));
     }
+    if let Some(l) = &location {
+        app = app.attr("location", l.clone());
+    }
+    let app_id = ctx.asset(app)?;
+    ctx.edge(host_id, &app_id, "serves");
+    for t in &techs {
+        let key = t.key();
+        let label = t
+            .version
+            .as_ref()
+            .map(|v| format!("{} {v}", t.name))
+            .unwrap_or_else(|| t.name.clone());
+        if let Some(tid) = ctx.asset(
+            Asset::new(AssetKind::Technology, key, "http")
+                .label(label)
+                .attr("category", t.category),
+        ) {
+            ctx.edge(&app_id, &tid, "uses");
+        }
+    }
+    if let Some(der) = &p.cert {
+        certificate(ctx, host, &app_id, der);
+    }
+    cors(ctx, client, origin, &app_id).await;
+    Some((p.status, location))
 }
 
 async fn cors(ctx: &Ctx, client: &reqwest::Client, origin: &str, app_id: &str) {

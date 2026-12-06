@@ -23,16 +23,19 @@ pub enum Phase {
     Discover,
     /// Resolve names to addresses and admit in-scope IPs.
     Resolve,
-    /// Talk to hosts: ports, HTTP, TLS.
+    /// Find open TCP ports on admitted IPs.
+    Ports,
+    /// Talk to services: HTTP, TLS.
     Probe,
     /// Look at what was collected: fingerprints, signatures, misconfigurations.
     Analyze,
 }
 
 impl Phase {
-    pub const ALL: [Phase; 4] = [
+    pub const ALL: [Phase; 5] = [
         Phase::Discover,
         Phase::Resolve,
+        Phase::Ports,
         Phase::Probe,
         Phase::Analyze,
     ];

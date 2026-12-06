@@ -25,9 +25,21 @@ Native scanners in `swot-core/src/scanners/`, all through the rate limiter and s
   content must match, so soft-404s do not count.
 Checked against a local lab (`--allow-private`) and example.com.
 
-## Next: stage 2 — ports and signatures
-Safe port pipeline (top ports, connect scan, banner grab) and the signature format inspired by
-hacknation (YAML: request, matchers, severity), admin-panel signatures, scan diff.
+## Stage 2 — done (2026-12-06)
+- New `ports` phase between resolve and probe. `ports`: TCP connect scan of 57 common ports on admitted IPs
+  only (scope re-checked per connection, shared rate budget), banner read, exposure findings (container
+  APIs, databases, remote desktop, file sharing, clear-text protocols). `http` also probes web services
+  found on non-standard ports.
+- `signatures`: TOML catalogue (`crates/swot-core/signatures/default.toml`, 28 signatures: admin panels,
+  open Elasticsearch, Prometheus, API docs, GraphQL, directory listing, Django/Laravel debug), versions
+  extracted by regex, user files via `--signatures`; `swot signatures [file]` validates a file.
+  Format inspired by Vardagenkali/hacknation.
+- Snapshots and diff: `swot scan -o scan.json`, `swot diff old.json new.json [--json] [--fail-on high]`
+  (new / gone assets, changed status, title, versions, banners, certificates; new and resolved findings).
+
+## Next: stage 3 — server
+axum + SQLite: scans, snapshots and history, REST API, live events over SSE, API-key sources
+(Shodan, Censys, VirusTotal, SecurityTrails) as passive modules.
 
 ## Decisions
 Rust backend (axum + SQLite) + Next.js static export embedded in one binary; Docker; native-only scanners

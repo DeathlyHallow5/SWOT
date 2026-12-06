@@ -16,7 +16,9 @@ pub mod fingerprint;
 pub mod headers;
 pub mod http;
 pub mod net;
+pub mod ports;
 pub mod seed;
+pub mod signatures;
 
 /// All built-in modules, in no particular order (the engine sorts them by phase).
 pub fn all() -> Vec<Arc<dyn Module>> {
@@ -25,9 +27,11 @@ pub fn all() -> Vec<Arc<dyn Module>> {
         Arc::new(crtsh::CrtSh),
         Arc::new(dns::Brute),
         Arc::new(dns::Dns),
+        Arc::new(ports::Ports),
         Arc::new(http::Http),
         Arc::new(headers::Headers),
         Arc::new(exposures::Exposures),
+        Arc::new(signatures::Signatures::default()),
     ]
 }
 
