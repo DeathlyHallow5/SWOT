@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-mod modules;
+use swot_core::scanners as modules;
 
 #[derive(Parser)]
 #[command(

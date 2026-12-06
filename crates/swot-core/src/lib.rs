@@ -9,6 +9,7 @@ pub mod engine;
 pub mod model;
 pub mod module;
 pub mod rate;
+pub mod scanners;
 pub mod scope;
 
 pub use model::{Asset, AssetKind, Edge, Event, Finding, Severity};
