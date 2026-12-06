@@ -53,6 +53,6 @@ cargo build --locked --release -p swot
 cargo test --locked --workspace
 ```
 
-SWOT 2 на Python доступен в [истории репозитория](https://github.com/DeathlyHallow5/SWOT/tree/15c57d1). SWOT 3 использует собственную базу SQLite.
+SWOT 2 на Python доступен в [истории репозитория](https://github.com/DeathlyHallow5/SWOT/tree/047839a). SWOT 3 использует собственную базу SQLite.
 
 Лицензия GPL-3.0-or-later. Интерфейс вдохновлён Attack Surface Intelligence от Vardagenkali.

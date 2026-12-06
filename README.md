@@ -53,6 +53,6 @@ cargo build --locked --release -p swot
 cargo test --locked --workspace
 ```
 
-The previous Python-based SWOT 2 is available in [repository history](https://github.com/DeathlyHallow5/SWOT/tree/15c57d1). SWOT 3 uses its own SQLite database.
+The previous Python-based SWOT 2 is available in [repository history](https://github.com/DeathlyHallow5/SWOT/tree/047839a). SWOT 3 uses its own SQLite database.
 
 Licensed under GPL-3.0-or-later. The dashboard was inspired by Vardagenkali's Attack Surface Intelligence interface.
