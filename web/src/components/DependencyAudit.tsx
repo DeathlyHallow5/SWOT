@@ -35,21 +35,21 @@ export function DependencyAuditPanel() {
 
   return (
     <section className="space-y-4 rounded-xl border border-line bg-surface p-4" aria-labelledby="dependency-audit">
-      <h2 id="dependency-audit" className="font-semibold">{t("dependencies.title")}</h2>
+      <h1 id="dependency-audit" className="text-xl font-semibold">{t("dependencies.title")}</h1>
       <div className="flex flex-wrap items-end gap-3">
-        <label className="grid gap-1 text-sm">
+        <label className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)] gap-1 text-sm sm:w-auto">
           {t("dependencies.inventory")}
           <input type="file" accept=".lock,.json" disabled={busy} onChange={(event) => {
             setInventory(event.target.files?.[0]);
             setResult(undefined);
-          }} className="max-w-full" />
+          }} className="w-full min-w-0" />
         </label>
-        <label className="grid gap-1 text-sm">
+        <label className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)] gap-1 text-sm sm:w-auto">
           {t("dependencies.advisories")}
           <input type="file" accept=".json,application/json" disabled={busy} onChange={(event) => {
             setAdvisories(event.target.files?.[0]);
             setResult(undefined);
-          }} className="max-w-full" />
+          }} className="w-full min-w-0" />
         </label>
         <button type="button" disabled={busy || !inventory || !advisories} onClick={audit} className="rounded-lg bg-signal px-3 py-2 text-sm font-bold text-signal-ink disabled:opacity-50">
           {busy ? t("assessment.running") : t("dependencies.run")}
@@ -67,8 +67,8 @@ export function DependencyAuditPanel() {
           {result.matches.length ? (
             <ul className="divide-y divide-line border-y border-line">
               {result.matches.map((item) => (
-                <li key={JSON.stringify([item.package, item.version, item.advisory])} className="space-y-1 py-2 text-sm">
-                  <p className="num break-all font-semibold">{item.package}@{item.version} · {item.advisory}</p>
+                <li key={JSON.stringify([item.ecosystem, item.package, item.version, item.advisory])} className="space-y-1 py-2 text-sm">
+                  <p className="num break-all font-semibold">{item.ecosystem} · {item.package}@{item.version} · {item.advisory}</p>
                   <p className="break-words text-ink-2">{t(`dependencies.${item.basis}`)}{item.aliases.length > 0 && ` · ${item.aliases.join(", ")}`}</p>
                 </li>
               ))}

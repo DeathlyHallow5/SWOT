@@ -38,7 +38,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run lint
-      - run: test -s out/index.html && test -s out/scan/index.html && test -s out/settings/index.html
+      - run: test -s out/index.html && test -s out/scan/index.html && test -s out/settings/index.html && test -s out/dependencies/index.html
 
   check:
     runs-on: ubuntu-latest

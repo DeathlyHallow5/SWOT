@@ -4,7 +4,7 @@ import { Download, RotateCw, Square, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { api, eventsUrl, type ScanRow, type Severity, type Snapshot, type Stamped, sevRank } from "@/lib/api";
+import { api, eventsUrl, type ScanRow, type Severity, type Snapshot, type Stamped, type TriageStatus, sevRank } from "@/lib/api";
 import { downloadReport } from "@/lib/report";
 import { type Key, useFormat, useI18n } from "@/lib/i18n";
 import { apply, emptyState, fromSnapshot, type ScanState } from "@/lib/scan-state";
@@ -23,14 +23,18 @@ const TABS: Tab[] = ["findings", "graph", "assets", "changes", "log"];
 function ScanView() {
   const params = useSearchParams();
   const id = Number(params.get("id"));
+  const comparison = Number(params.get("against"));
+  const findingParam = params.get("finding");
+  const linkedFinding = findingParam !== null && /^\d+$/.test(findingParam) ? Number(findingParam) : undefined;
   const { lang, t } = useI18n();
   const f = useFormat();
   const router = useRouter();
   const [row, setRow] = useState<ScanRow | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [triage, setTriage] = useState<{ scan: number; statuses: Record<number, TriageStatus> }>();
   const [state, setState] = useState<ScanState>(emptyState);
   const [error, setError] = useState<Error | null>(null);
-  const [tab, setTab] = useState<Tab>("findings");
+  const [tab, setTab] = useState<Tab>(comparison > 0 ? "changes" : "findings");
   const [selectedFinding, setSelectedFinding] = useState<number>();
   const [assessmentOpened, setAssessmentOpened] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
@@ -44,10 +48,11 @@ function ScanView() {
     let closed = false;
     api
       .scan(id)
-      .then(({ scan, snapshot }) => {
+      .then(({ scan, snapshot, triage }) => {
         if (closed) return;
         setRow(scan);
         setSnapshot(snapshot);
+        setTriage({ scan: id, statuses: triage ?? {} });
         if (snapshot) {
           setState(fromSnapshot(snapshot));
           return;
@@ -91,7 +96,10 @@ function ScanView() {
   async function rescan() {
     if (!row) return;
     const r = await api.start(row.options).catch((e: Error) => (setError(e), null));
-    if (r) router.push(`/scan/?id=${r.id}`);
+    if (r) {
+      setTab("changes");
+      router.push(`/scan/?id=${r.id}&against=${row.id}`);
+    }
   }
   async function remove() {
     if (!row) return;
@@ -198,7 +206,7 @@ function ScanView() {
             );
           })}
         </div>
-        {tab === "findings" && <Findings findings={findings} assets={state.assets} referencePrefix="F" initialFinding={selectedFinding} />}
+        {tab === "findings" && <Findings key={`${id}-${snapshot ? "saved" : "live"}-${linkedFinding ?? ""}`} findings={findings} assets={state.assets} referencePrefix="F" initialFinding={selectedFinding ?? linkedFinding} scanId={snapshot && row?.id === id ? id : undefined} triage={triage?.scan === id ? triage.statuses : undefined} onTriage={(index, status) => setTriage((current) => current?.scan === id ? { scan: id, statuses: { ...current.statuses, [index]: status } } : current)} />}
         {assessmentOpened && snapshot && row?.id === id && (
           <div hidden={tab !== "assessment"}>
             <ScanAssessment key={id} scan={row} snapshot={snapshot} showFinding={(index) => {
@@ -209,7 +217,7 @@ function ScanView() {
         )}
         {tab === "graph" && <Graph assets={state.assets} edges={state.edges} findings={findings} />}
         {tab === "assets" && <Assets assets={state.assets} />}
-        {tab === "changes" && (running ? <p className="text-ink-3">…</p> : <Changes id={id} />)}
+        {tab === "changes" && (running || row?.id !== id ? <p className="text-ink-3">…</p> : <Changes id={id} against={comparison > 0 && Number.isSafeInteger(comparison) ? comparison : undefined} />)}
         {tab === "log" && (
           <div className="space-y-4">
             <div className="flex flex-wrap gap-1.5">

@@ -94,7 +94,12 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/scans/{id}/cancel", post(cancel_scan))
         .route("/scans/{id}/events", get(events))
         .route("/scans/{id}/diff", get(scan_diff))
+        .route("/scans/{id}/findings/{index}/history", get(finding_history))
         .route("/scans/{id}/assessment", post(assessment))
+        .route(
+            "/scans/{id}/findings/{index}/triage",
+            get(get_triage).put(put_triage),
+        )
         .route("/targets", get(targets))
         .route("/settings", get(get_settings).put(put_settings))
         .route_layer(middleware::from_fn_with_state(app.clone(), auth));
@@ -239,7 +244,14 @@ async fn list_scans(State(app): S, Query(q): Query<ListQ>) -> R<Json<Vec<ScanRow
 async fn get_scan(State(app): S, Path(id): Path<i64>) -> R<Json<Value>> {
     let row = app.db.scan(id)?.ok_or_else(not_found)?;
     let snap = app.db.snapshot(id)?;
-    Ok(Json(json!({ "scan": row, "snapshot": snap })))
+    let triage = snap
+        .as_ref()
+        .map(|snapshot| app.db.triage_statuses(&row.target, snapshot))
+        .transpose()?
+        .unwrap_or_default();
+    Ok(Json(
+        json!({ "scan": row, "snapshot": snap, "triage": triage }),
+    ))
 }
 
 async fn delete_scan(State(app): S, Path(id): Path<i64>) -> R<StatusCode> {
@@ -340,6 +352,83 @@ async fn scan_diff(State(app): S, Path(id): Path<i64>, Query(q): Query<DiffQ>) -
     Ok(Json(
         json!({ "against": against, "diff": diff(&old, &new) }),
     ))
+}
+
+async fn finding_history(
+    State(app): S,
+    Path((id, index)): Path<(i64, usize)>,
+) -> R<Json<swot_core::history::History>> {
+    tokio::task::spawn_blocking(move || {
+        const LIMIT: usize = 100;
+        let row = app.db.scan(id)?.ok_or_else(not_found)?;
+        let current = app.db.snapshot(id)?.ok_or_else(not_found)?;
+        let finding = current.findings.get(index).ok_or_else(not_found)?;
+        let entries = app.db.snapshot_history(id, LIMIT + 1)?;
+        let mut history = swot_core::history::History::new(&row.target, finding);
+        history.truncated = entries.len() > LIMIT;
+        for &(scan, finished) in entries[..entries.len().min(LIMIT)].iter().rev() {
+            if scan == id {
+                history.observe(scan, finished, &current, finding);
+            } else if let Some(snapshot) = app.db.snapshot(scan)? {
+                history.observe(scan, finished, &snapshot, finding);
+            }
+        }
+        Ok(Json(history))
+    })
+    .await
+    .map_err(anyhow::Error::from)?
+}
+
+fn saved_finding_id(app: &App, scan: i64, index: usize) -> R<String> {
+    let row = app.db.scan(scan)?.ok_or_else(not_found)?;
+    let snapshot = app.db.snapshot(scan)?.ok_or_else(not_found)?;
+    let finding = snapshot.findings.get(index).ok_or_else(not_found)?;
+    Ok(swot_core::history::finding_id(&row.target, finding))
+}
+
+async fn get_triage(
+    State(app): S,
+    Path((scan, index)): Path<(i64, usize)>,
+) -> R<Json<crate::db::Triage>> {
+    let id = saved_finding_id(&app, scan, index)?;
+    Ok(Json(app.db.finding_triage(&id)?))
+}
+
+#[derive(Deserialize)]
+struct TriageUpdate {
+    status: String,
+    note: String,
+    revision: i64,
+}
+
+async fn put_triage(
+    State(app): S,
+    Path((scan, index)): Path<(i64, usize)>,
+    Json(update): Json<TriageUpdate>,
+) -> R<Json<crate::db::Triage>> {
+    if !matches!(
+        update.status.as_str(),
+        "open" | "reviewed" | "accepted_risk" | "false_positive"
+    ) || update.revision < 0
+        || update.note.chars().count() > 2000
+        || update
+            .note
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(bad("invalid triage status, revision or note"));
+    }
+    let id = saved_finding_id(&app, scan, index)?;
+    let triage = app
+        .db
+        .update_finding_triage(&id, &update.status, update.note.trim(), update.revision)?
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::CONFLICT,
+                "finding triage has changed; reload before saving".into(),
+            )
+        })?;
+    Ok(Json(triage))
 }
 
 #[derive(Deserialize)]
@@ -553,6 +642,144 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn finding_history_distinguishes_unverified_resolved_and_reappeared() {
+        use swot_core::{
+            Asset, AssetKind, Finding, Graph, Severity, diff::Snapshot, model::Observation,
+        };
+        let db = Db::memory().unwrap();
+        let host = "https://example.test/";
+        let asset = Asset::new(AssetKind::Url, "https://example.test/page", "http")
+            .attr("coverage", "checked")
+            .attr("headers", json!({"content-type":"text/html"}));
+        let mut finding = Finding::new("headers", Severity::Low, "Missing Content-Security-Policy")
+            .on(asset.id());
+        finding.observation = Some(Box::new(Observation {
+            rule: "headers.csp.missing".into(),
+            method: "GET".into(),
+            route: "/page".into(),
+            status: 200,
+        }));
+        let record = |target, status, checked, present, seconds| {
+            let at = time::OffsetDateTime::from_unix_timestamp(seconds).unwrap();
+            let id = db.create_scan(target, &json!({})).unwrap();
+            let mut graph = Graph::default();
+            if checked {
+                graph.assets.insert(asset.id(), asset.clone());
+            }
+            if present {
+                graph.findings.push(finding.clone());
+            }
+            let snapshot =
+                Snapshot::from_graph(Target::parse(target, false).unwrap(), at, at, &graph);
+            db.finish_scan(id, status, &snapshot).unwrap();
+            id
+        };
+        let first = record(host, "done", true, true, 1);
+        let unavailable = record(host, "done", false, false, 2);
+        record("https://other.example.test/", "done", true, false, 3);
+        let resolved = record(host, "done", true, false, 4);
+        let returned = record(host, "done", true, true, 5);
+        let router = router(app(
+            db,
+            Config {
+                allow_private: false,
+                max_rate: 100,
+                token: None,
+            },
+        ));
+        let (status, timeline) = call(
+            &router,
+            "GET",
+            &format!("/api/scans/{returned}/findings/0/history"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let points = timeline["points"].as_array().unwrap();
+        assert_eq!(
+            points
+                .iter()
+                .map(|p| p["state"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["found", "not_rechecked", "resolved", "reappeared"]
+        );
+        assert_eq!(
+            points
+                .iter()
+                .map(|p| p["scan"].as_i64().unwrap())
+                .collect::<Vec<_>>(),
+            [first, unavailable, resolved, returned]
+        );
+        assert_eq!(points[0]["finding"], 0);
+        assert!(points[1].get("finding").is_none());
+        let (_, initial) = call(
+            &router,
+            "GET",
+            &format!("/api/scans/{first}/findings/0/history"),
+            None,
+        )
+        .await;
+        assert_eq!(initial["id"], timeline["id"]);
+        assert_eq!(initial["last_seen"], timeline["first_seen"]);
+
+        let first_triage = format!("/api/scans/{first}/findings/0/triage");
+        let returned_triage = format!("/api/scans/{returned}/findings/0/triage");
+        let (_, empty) = call(&router, "GET", &first_triage, None).await;
+        assert_eq!(empty["status"], "open");
+        assert_eq!(empty["revision"], 0);
+        let update = json!({"status":"accepted_risk","note":" Confirmed test note. ","revision":0});
+        let (status, saved) = call(&router, "PUT", &first_triage, Some(update.clone())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(saved["note"], "Confirmed test note.");
+        assert_eq!(saved["revision"], 1);
+        let (_, later) = call(&router, "GET", &returned_triage, None).await;
+        assert_eq!(later, saved);
+        let (_, updated_scan) = call(&router, "GET", &format!("/api/scans/{returned}"), None).await;
+        assert_eq!(updated_scan["triage"], json!({"0":"accepted_risk"}));
+        assert_eq!(
+            updated_scan["snapshot"]["findings"][0]["title"],
+            finding.title
+        );
+        assert_eq!(
+            call(&router, "PUT", &returned_triage, Some(update)).await.0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            call(
+                &router,
+                "PUT",
+                &returned_triage,
+                Some(json!({
+                    "status":"resolved","note":"","revision":1
+                }))
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        let (status, edited) = call(
+            &router,
+            "PUT",
+            &returned_triage,
+            Some(json!({
+                "status":"reviewed","note":"","revision":1
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(edited["revision"], 2);
+        assert_eq!(edited["note"], "");
+        let (_, after_review) = call(
+            &router,
+            "GET",
+            &format!("/api/scans/{returned}/findings/0/history"),
+            None,
+        )
+        .await;
+        assert_eq!(timeline, after_review);
     }
 
     #[tokio::test]

@@ -6,7 +6,6 @@ import { type Key, useI18n } from "@/lib/i18n";
 import { scannedRoutes } from "@/lib/scan-state";
 import { downloadReport } from "@/lib/report";
 import { ErrorNote } from "./ErrorNote";
-import { DependencyAuditPanel } from "./DependencyAudit";
 import { Findings } from "./Findings";
 
 export function ScanAssessment({ scan, snapshot, showFinding, showChanges }: {
@@ -85,14 +84,27 @@ export function ScanAssessment({ scan, snapshot, showFinding, showChanges }: {
             {t(declared.length ? "assessment.coverage" : "assessment.known")} · {counted.filter((route) => route.state === "checked").length}/{counted.length}
           </h2>
           <ul className="divide-y divide-line rounded-xl border border-line text-sm">
-            {routes.map(({ method, route, declared: listed, state, status, reason }) => (
+            {routes.map(({ method, route, declared: listed, state, status, reason, source, checks }) => (
               <li key={JSON.stringify([method, route])} className="flex flex-wrap justify-between gap-2 px-4 py-2">
-                <span className="num break-all">{method} {route}</span>
+                <span className="num break-all">
+                  {method} {route}
+                  {source && <span className="ml-2 text-xs text-ink-3">{t(`assessment.source.${source}` as Key) ?? source}</span>}
+                </span>
                 <span className="text-ink-2">
                   {t(`assessment.${state}`)}{status && ` · HTTP ${status}`}
                   {reason && !["headers_evaluated", "response_received", "http_status"].includes(reason) && ` · ${t(`assessment.reason.${reason}` as Key) ?? reason}`}
                   {declared.length > 0 && !listed && ` · ${t("assessment.undeclared")}`}
                 </span>
+                {checks && checks.length > 0 && (
+                  <details className="w-full text-xs text-ink-2">
+                    <summary className="cursor-pointer">{t("assessment.rules")}</summary>
+                    <ul className="mt-1 grid gap-1">
+                      {checks.map((check) => (
+                        <li key={check.rule} className="break-all"><span className="num">{check.rule}</span> · {t(`assessment.rules.${check.result}`)}</li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
               </li>
             ))}
           </ul>
@@ -124,7 +136,6 @@ export function ScanAssessment({ scan, snapshot, showFinding, showChanges }: {
           )}
         </>
       )}
-      <DependencyAuditPanel />
     </div>
   );
 }

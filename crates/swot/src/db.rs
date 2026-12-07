@@ -28,6 +28,34 @@ pub struct TargetRow {
     pub last: ScanRow,
 }
 
+#[derive(Debug, Serialize)]
+pub struct Triage {
+    pub status: String,
+    pub note: String,
+    pub revision: i64,
+    pub updated: Option<String>,
+}
+
+impl Default for Triage {
+    fn default() -> Self {
+        Self {
+            status: "open".into(),
+            note: String::new(),
+            revision: 0,
+            updated: None,
+        }
+    }
+}
+
+fn triage_row(row: &rusqlite::Row) -> rusqlite::Result<Triage> {
+    Ok(Triage {
+        status: row.get(0)?,
+        note: row.get(1)?,
+        revision: row.get(2)?,
+        updated: row.get(3)?,
+    })
+}
+
 const SCHEMA: &str = "
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
@@ -52,6 +80,13 @@ CREATE TABLE IF NOT EXISTS snapshots (
     body TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS finding_triage (
+    finding_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    note TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    updated TEXT NOT NULL
+) WITHOUT ROWID;
 ";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<ScanRow> {
@@ -195,16 +230,31 @@ impl Db {
     }
 
     pub fn snapshot(&self, id: i64) -> Result<Option<Snapshot>> {
-        let body: Option<String> = self
-            .c()
-            .query_row("SELECT body FROM snapshots WHERE scan_id = ?1", [id], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        Ok(match body {
-            Some(b) => Some(serde_json::from_str(&b)?),
-            None => None,
-        })
+        let saved: Option<(String, String)> = self.c().query_row(
+            "SELECT f.body, s.status FROM snapshots f JOIN scans s ON s.id = f.scan_id WHERE f.scan_id = ?1",
+            [id], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        let Some((body, status)) = saved else {
+            return Ok(None);
+        };
+        let mut snapshot: Snapshot = serde_json::from_str(&body)?;
+        snapshot.completed = Some(status == "done");
+        Ok(Some(snapshot))
+    }
+
+    pub fn snapshot_history(&self, id: i64, limit: usize) -> Result<Vec<(i64, bool)>> {
+        let conn = self.c();
+        let mut query = conn.prepare(
+            "SELECT p.id, p.status = 'done' FROM scans p
+             JOIN scans s ON s.id = ?1 AND p.target = s.target
+             JOIN snapshots f ON f.scan_id = p.id
+             WHERE p.id <= s.id ORDER BY p.id DESC LIMIT ?2",
+        )?;
+        Ok(query
+            .query_map(rusqlite::params![id, limit as i64], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// The latest finished scan of the same target before `id`.
@@ -225,6 +275,63 @@ impl Db {
             "DELETE FROM scans WHERE id = ?1 AND status != 'running'",
             [id],
         )? > 0)
+    }
+
+    pub fn triage_statuses(
+        &self,
+        target: &str,
+        snapshot: &Snapshot,
+    ) -> Result<std::collections::BTreeMap<i64, String>> {
+        let ids = snapshot
+            .findings
+            .iter()
+            .map(|finding| swot_core::history::finding_id(target, finding))
+            .collect::<Vec<_>>();
+        let ids = serde_json::to_string(&ids)?;
+        let conn = self.c();
+        let mut query = conn.prepare(
+            "SELECT item.key, triage.status FROM json_each(?1) item
+             JOIN finding_triage triage ON triage.finding_id = item.value",
+        )?;
+        Ok(query
+            .query_map([ids], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn finding_triage(&self, finding_id: &str) -> Result<Triage> {
+        Ok(self
+            .c()
+            .query_row(
+                "SELECT status, note, revision, updated FROM finding_triage WHERE finding_id = ?1",
+                [finding_id],
+                triage_row,
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    pub fn update_finding_triage(
+        &self,
+        finding_id: &str,
+        status: &str,
+        note: &str,
+        revision: i64,
+    ) -> Result<Option<Triage>> {
+        Ok(self
+            .c()
+            .query_row(
+                "INSERT INTO finding_triage (finding_id, status, note, revision, updated)
+             SELECT ?1, ?2, ?3, 1, ?4
+             WHERE ?5 = 0 OR EXISTS (SELECT 1 FROM finding_triage WHERE finding_id = ?1)
+             ON CONFLICT(finding_id) DO UPDATE SET
+                 status = excluded.status, note = excluded.note,
+                 revision = finding_triage.revision + 1, updated = excluded.updated
+             WHERE finding_triage.revision = ?5
+             RETURNING status, note, revision, updated",
+                params![finding_id, status, note, now(), revision],
+                triage_row,
+            )
+            .optional()?)
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {

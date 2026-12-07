@@ -1,6 +1,7 @@
 //! Offline dependency assessment. Advisory versions are matched only against recorded inventory.
 
 use anyhow::{Context, ensure};
+use percent_encoding::percent_decode_str;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,6 +19,7 @@ pub struct Audit {
 
 #[derive(Debug, Serialize)]
 pub struct Match {
+    pub ecosystem: &'static str,
     pub package: String,
     pub version: String,
     pub advisory: String,
@@ -44,6 +46,29 @@ struct Bom {
     #[serde(default)]
     components: Vec<Component>,
     metadata: Option<BomMetadata>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum JsonInventory {
+    Bom(Bom),
+    Npm(NpmLock),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NpmLock {
+    lockfile_version: u32,
+    packages: BTreeMap<String, NpmPackage>,
+}
+
+#[derive(Deserialize)]
+struct NpmPackage {
+    name: Option<String>,
+    version: Option<String>,
+    resolved: Option<String>,
+    #[serde(default)]
+    link: bool,
 }
 
 #[derive(Deserialize)]
@@ -97,50 +122,152 @@ struct Range {
     events: Vec<BTreeMap<String, String>>,
 }
 
-type Inventory = BTreeMap<String, BTreeSet<Version>>;
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Ecosystem {
+    Cargo,
+    Npm,
+}
 
-fn add(inventory: &mut Inventory, name: &str, version: &str) -> bool {
-    if name.is_empty()
-        || name.len() > 128
-        || version.len() > 128
-        || !name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+impl Ecosystem {
+    fn from_osv(name: &str) -> Option<Self> {
+        match name {
+            "crates.io" => Some(Self::Cargo),
+            "npm" => Some(Self::Npm),
+            _ => None,
+        }
+    }
+
+    fn osv_name(self) -> &'static str {
+        match self {
+            Self::Cargo => "crates.io",
+            Self::Npm => "npm",
+        }
+    }
+}
+
+type Inventory = BTreeMap<Ecosystem, BTreeMap<String, BTreeSet<Version>>>;
+
+fn valid_name(ecosystem: Ecosystem, name: &str) -> bool {
+    if name.is_empty() || name.len() > 214 {
+        return false;
+    }
+    let valid_segment = |segment: &str| {
+        !segment.is_empty()
+            && !segment.starts_with('.')
+            && segment.bytes().all(|c| {
+                c.is_ascii_alphanumeric()
+                    || matches!(c, b'_' | b'-')
+                    || ecosystem == Ecosystem::Npm && matches!(c, b'.' | b'~')
+            })
+    };
+    if ecosystem == Ecosystem::Npm
+        && let Some(scoped) = name.strip_prefix('@')
     {
+        return scoped
+            .split_once('/')
+            .is_some_and(|(scope, package)| valid_segment(scope) && valid_segment(package));
+    }
+    valid_segment(name)
+}
+
+fn add(inventory: &mut Inventory, ecosystem: Ecosystem, name: &str, version: &str) -> bool {
+    if !valid_name(ecosystem, name) || version.len() > 128 {
         return false;
     }
     let Ok(version) = Version::parse(version) else {
         return false;
     };
     inventory
+        .entry(ecosystem)
+        .or_default()
         .entry(name.to_owned())
         .or_default()
         .insert(version);
     true
 }
 
+fn add_purl(inventory: &mut Inventory, purl: &str) -> Option<()> {
+    let (kind, path) = purl.strip_prefix("pkg:")?.split_once('/')?;
+    let ecosystem = match kind {
+        "cargo" => Ecosystem::Cargo,
+        "npm" => Ecosystem::Npm,
+        _ => return None,
+    };
+    if path.contains(['?', '#']) {
+        return None;
+    }
+    let (name, version) = path.rsplit_once('@')?;
+    let name = percent_decode_str(name).decode_utf8().ok()?;
+    let version = percent_decode_str(version).decode_utf8().ok()?;
+    add(inventory, ecosystem, &name, &version).then_some(())
+}
+
+fn add_npm_package(inventory: &mut Inventory, path: &str, package: NpmPackage) -> Option<()> {
+    if package.link {
+        return None;
+    }
+    let installed_name = path
+        .strip_prefix("node_modules/")
+        .map(|p| p.rsplit("/node_modules/").next().unwrap_or(p))
+        .or_else(|| path.rsplit_once("/node_modules/").map(|(_, name)| name))?;
+    let name = package.name.as_deref().unwrap_or(installed_name);
+    let version = package.version.as_deref()?;
+    let resolved = url::Url::parse(package.resolved.as_deref()?).ok()?;
+    if resolved.scheme() != "https"
+        || resolved.host_str() != Some("registry.npmjs.org")
+        || resolved.port().is_some()
+        || !resolved.username().is_empty()
+        || resolved.password().is_some()
+        || resolved.query().is_some()
+        || resolved.fragment().is_some()
+    {
+        return None;
+    }
+    let (registry_name, tarball) = resolved.path().strip_prefix('/')?.rsplit_once("/-/")?;
+    let registry_name = percent_decode_str(registry_name).decode_utf8().ok()?;
+    let tarball = percent_decode_str(tarball).decode_utf8().ok()?;
+    let short_name = name.rsplit('/').next()?;
+    if registry_name != name || tarball != format!("{short_name}-{version}.tgz") {
+        return None;
+    }
+    add(inventory, Ecosystem::Npm, name, version).then_some(())
+}
+
 fn read_inventory(input: &str) -> anyhow::Result<(Inventory, usize)> {
     let mut inventory = Inventory::new();
     let mut skipped = 0;
     if input.trim_start().starts_with('{') {
-        let bom: Bom = serde_json::from_str(input).context("invalid CycloneDX JSON")?;
-        ensure!(
-            bom.bom_format == "CycloneDX",
-            "expected a CycloneDX JSON SBOM"
-        );
-        let mut pending = bom.components;
-        pending.extend(bom.metadata.and_then(|m| m.component));
-        while let Some(component) = pending.pop() {
-            let cargo = component
-                .purl
-                .as_deref()
-                .and_then(|purl| purl.strip_prefix("pkg:cargo/"));
-            let supported = cargo
-                .filter(|purl| !purl.contains(['?', '#']))
-                .and_then(|purl| purl.split_once('@'))
-                .is_some_and(|(name, version)| add(&mut inventory, name, version));
-            skipped += usize::from(!supported);
-            pending.extend(component.components);
+        match serde_json::from_str::<JsonInventory>(input)
+            .context("expected CycloneDX JSON or a package-lock.json with a packages map")?
+        {
+            JsonInventory::Bom(bom) => {
+                ensure!(
+                    bom.bom_format == "CycloneDX",
+                    "expected a CycloneDX JSON SBOM"
+                );
+                let mut pending = bom.components;
+                pending.extend(bom.metadata.and_then(|m| m.component));
+                while let Some(component) = pending.pop() {
+                    let supported = component
+                        .purl
+                        .as_deref()
+                        .and_then(|purl| add_purl(&mut inventory, purl));
+                    skipped += usize::from(supported.is_none());
+                    pending.extend(component.components);
+                }
+            }
+            JsonInventory::Npm(lock) => {
+                ensure!(
+                    matches!(lock.lockfile_version, 2 | 3),
+                    "expected npm lockfile version 2 or 3"
+                );
+                for (path, package) in lock.packages {
+                    if !path.is_empty() {
+                        skipped +=
+                            usize::from(add_npm_package(&mut inventory, &path, package).is_none());
+                    }
+                }
+            }
         }
     } else {
         let lock: CargoLock = toml::from_str(input).context("invalid Cargo.lock")?;
@@ -152,8 +279,15 @@ fn read_inventory(input: &str) -> anyhow::Result<(Inventory, usize)> {
                         | "sparse+https://index.crates.io/"
                 )
             );
-            skipped +=
-                usize::from(!registry || !add(&mut inventory, &package.name, &package.version));
+            skipped += usize::from(
+                !registry
+                    || !add(
+                        &mut inventory,
+                        Ecosystem::Cargo,
+                        &package.name,
+                        &package.version,
+                    ),
+            );
         }
     }
     Ok((inventory, skipped))
@@ -252,7 +386,7 @@ fn valid_advisory_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b':'))
 }
 
-/// Analyze a Cargo.lock or CycloneDX JSON inventory using locally supplied OSV records.
+/// Analyze a Cargo.lock, npm lockfile or CycloneDX inventory with locally supplied OSV records.
 pub fn audit(inventory: &str, osv: &str) -> anyhow::Result<Audit> {
     ensure!(
         inventory.len() <= MAX_INPUT && osv.len() <= MAX_INPUT,
@@ -265,7 +399,11 @@ pub fn audit(inventory: &str, osv: &str) -> anyhow::Result<Audit> {
             Advisories::Many(records) => records,
         };
     let mut result = Audit {
-        components: inventory.values().map(BTreeSet::len).sum(),
+        components: inventory
+            .values()
+            .flat_map(|packages| packages.values())
+            .map(BTreeSet::len)
+            .sum(),
         skipped_components,
         advisories: records.len(),
         skipped_ranges: 0,
@@ -282,10 +420,16 @@ pub fn audit(inventory: &str, osv: &str) -> anyhow::Result<Audit> {
         }
         let mut matches = BTreeMap::new();
         for affected in record.affected {
-            let Some(package) = affected.package.filter(|p| p.ecosystem == "crates.io") else {
+            let Some(package) = affected.package else {
                 continue;
             };
-            let Some(versions) = inventory.get(&package.name) else {
+            let Some(ecosystem) = Ecosystem::from_osv(&package.ecosystem) else {
+                continue;
+            };
+            let Some(versions) = inventory
+                .get(&ecosystem)
+                .and_then(|packages| packages.get(&package.name))
+            else {
                 continue;
             };
             let exact = affected.versions.into_iter().collect::<BTreeSet<_>>();
@@ -299,8 +443,8 @@ pub fn audit(inventory: &str, osv: &str) -> anyhow::Result<Audit> {
                 })
                 .collect::<Vec<_>>();
             for version in versions {
-                let name = (package.name.clone(), version.to_string());
-                if exact.contains(&name.1) {
+                let name = (ecosystem, package.name.clone(), version.to_string());
+                if exact.contains(&name.2) {
                     matches.insert(name, "explicit_version");
                 } else if ranges.iter().any(|range| range.contains(version)) {
                     matches.entry(name).or_insert("semver_range");
@@ -313,9 +457,10 @@ pub fn audit(inventory: &str, osv: &str) -> anyhow::Result<Audit> {
             .filter(|id| valid_advisory_id(id))
             .take(32)
             .collect();
-        for ((package, version), basis) in matches {
+        for ((ecosystem, package, version), basis) in matches {
             ensure!(result.matches.len() < 5_000, "too many dependency matches");
             result.matches.push(Match {
+                ecosystem: ecosystem.osv_name(),
                 package,
                 version,
                 advisory: record.id.clone(),
@@ -325,7 +470,12 @@ pub fn audit(inventory: &str, osv: &str) -> anyhow::Result<Audit> {
         }
     }
     result.matches.sort_by(|a, b| {
-        (&a.package, &a.version, &a.advisory).cmp(&(&b.package, &b.version, &b.advisory))
+        (a.ecosystem, &a.package, &a.version, &a.advisory).cmp(&(
+            b.ecosystem,
+            &b.package,
+            &b.version,
+            &b.advisory,
+        ))
     });
     Ok(result)
 }
@@ -334,6 +484,54 @@ pub fn audit(inventory: &str, osv: &str) -> anyhow::Result<Audit> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn checks_npm_aliases_nested_packages_and_registry_identity() {
+        let lock = json!({"lockfileVersion":3,"packages":{
+            "":{"name":"workspace","version":"1.0.0"},
+            "node_modules/alias":{"name":"@scope/sample","version":"1.2.0","resolved":"https://registry.npmjs.org/@scope/sample/-/sample-1.2.0.tgz"},
+            "node_modules/example/node_modules/@scope/sample":{"version":"1.2.0","resolved":"https://registry.npmjs.org/%40scope%2Fsample/-/sample-1.2.0.tgz"},
+            "node_modules/@scope/sample":{"version":"1.3.0","resolved":"https://registry.npmjs.org/@scope/sample/-/sample-1.3.0.tgz"},
+            "node_modules/unrelated":{"version":"1.2.0","resolved":"https://registry.npmjs.org/@scope/sample/-/sample-1.2.0.tgz"},
+            "node_modules/wrong-version":{"name":"@scope/sample","version":"1.2.2","resolved":"https://registry.npmjs.org/@scope/sample/-/sample-1.3.0.tgz"},
+            "node_modules/external":{"version":"1.2.0","resolved":"https://registry.npmjs.org.example.test/external/-/external-1.2.0.tgz"},
+            "node_modules/local":{"link":true,"resolved":"packages/local"}
+        }});
+        let osv = json!({"id":"TEST-NPM","affected":[{
+            "package":{"ecosystem":"npm","name":"@scope/sample"},
+            "ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"1.3.0"}]}]
+        }]});
+        let result = audit(&lock.to_string(), &osv.to_string()).unwrap();
+        assert_eq!(result.components, 2);
+        assert_eq!(result.skipped_components, 4);
+        assert_eq!(result.matches.len(), 1);
+        assert_eq!(result.matches[0].ecosystem, "npm");
+        assert_eq!(result.matches[0].package, "@scope/sample");
+        assert_eq!(result.matches[0].version, "1.2.0");
+    }
+
+    #[test]
+    fn separates_identically_named_packages_in_mixed_sboms() {
+        let bom = json!({"bomFormat":"CycloneDX","components":[
+            {"purl":"pkg:cargo/example@1.2.0"},
+            {"purl":"pkg:npm/example@1.2.0"},
+            {"purl":"pkg:npm/%40scope/example@1.2.0"},
+            {"purl":"pkg:npm/@scope/example@1.2.0"},
+        ]});
+        let advisory = json!({"id":"TEST-MIXED","affected":[
+            {"package":{"ecosystem":"npm","name":"example"},"versions":["1.2.0"]},
+            {"package":{"ecosystem":"npm","name":"@scope/example"},"versions":["1.2.0"]}
+        ]});
+        let result = audit(&bom.to_string(), &advisory.to_string()).unwrap();
+        assert_eq!(result.components, 3);
+        assert_eq!(result.matches.len(), 2);
+        assert!(
+            result
+                .matches
+                .iter()
+                .all(|finding| finding.ecosystem == "npm")
+        );
+    }
 
     #[test]
     fn checks_lock_versions_and_skips_untrusted_sources_and_withdrawn_advisories() {
@@ -382,7 +580,7 @@ mod tests {
         let inventory = json!({"bomFormat":"CycloneDX","components":[
             {"purl":"pkg:cargo/test@1.2.1","components":[{"purl":"pkg:cargo/test@1.2.2"}]},
             {"purl":"pkg:cargo/test@1.2.3"},
-            {"purl":"pkg:npm/test@1.2.1"}
+            {"purl":"pkg:pypi/test@1.2.1"}
         ]});
         let osv = json!({"id":"TEST-003","affected":[{
             "package":{"ecosystem":"crates.io","name":"test"},

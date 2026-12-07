@@ -32,7 +32,7 @@ struct Cli {
 enum Cmd {
     /// Scan one target (domain, IP or http(s) URL) you are authorised to test.
     Scan(ScanArgs),
-    /// Compare a Cargo.lock or CycloneDX JSON inventory with local OSV advisories.
+    /// Compare Cargo.lock, package-lock.json or CycloneDX JSON with local OSV advisories.
     Dependencies {
         inventory: PathBuf,
         #[arg(long)]
@@ -43,6 +43,21 @@ enum Cmd {
         #[arg(long)]
         fail_on_match: bool,
     },
+    /// Report route coverage over a saved snapshot, optionally enforcing a CI threshold.
+    Coverage {
+        snapshot: PathBuf,
+        /// OpenAPI 3 JSON contract. Its declared operations become the denominator.
+        #[arg(long)]
+        openapi: Option<PathBuf>,
+        /// Exit with status 2 below this coverage percentage.
+        #[arg(long, value_parser = clap::value_parser!(u8).range(0..=100))]
+        min_percent: Option<u8>,
+        /// Require a checked route, for example --require 'GET /health'. Repeat as needed.
+        #[arg(long)]
+        require: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Compare two saved scans (`swot scan --out`).
     Diff {
         old: PathBuf,
@@ -50,7 +65,7 @@ enum Cmd {
         /// Print the difference as JSON.
         #[arg(long)]
         json: bool,
-        /// Exit with status 2 if a new finding is at least this severe (for CI and cron).
+        /// Exit with status 2 if the newer scan is incomplete or a new finding meets this severity.
         #[arg(long, value_enum)]
         fail_on: Option<Level>,
     },
@@ -187,12 +202,72 @@ async fn main() -> Result<()> {
                 );
                 for item in &result.matches {
                     println!(
-                        "{}@{}  {}  ({})",
-                        item.package, item.version, item.advisory, item.basis
+                        "{}:{}@{}  {}  ({})",
+                        item.ecosystem, item.package, item.version, item.advisory, item.basis
                     );
                 }
             }
             if fail_on_match && !result.matches.is_empty() {
+                std::process::exit(2);
+            }
+            Ok(())
+        }
+        Cmd::Coverage {
+            snapshot,
+            openapi,
+            min_percent,
+            require,
+            json,
+        } => {
+            let snapshot = load(&snapshot)?;
+            let spec = openapi
+                .as_ref()
+                .map(|path| {
+                    serde_json::from_str::<serde_json::Value>(&read_bounded(path, 2 * 1024 * 1024)?)
+                        .with_context(|| format!("{} is not valid OpenAPI JSON", path.display()))
+                })
+                .transpose()?;
+            let report =
+                swot_core::coverage::report(&snapshot, spec.as_ref(), min_percent, &require)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "{}/{} checked ({})",
+                    report.checked, report.total, report.scope
+                );
+                match report.completed {
+                    Some(true) => {}
+                    Some(false) => println!("Scan was incomplete"),
+                    None => println!("Snapshot does not record completion"),
+                }
+                for route in &report.routes {
+                    println!(
+                        "{} {}  {}{}",
+                        route.method,
+                        route.route,
+                        route.state,
+                        route
+                            .reason
+                            .as_ref()
+                            .map_or_else(String::new, |reason| format!(" ({reason})"))
+                    );
+                }
+                for route in &report.missing_required {
+                    println!("Required route was not checked: {route}");
+                }
+                if let Some(passes) = report.passes {
+                    println!(
+                        "{}",
+                        if passes {
+                            "Coverage gate passed"
+                        } else {
+                            "Coverage gate failed"
+                        }
+                    );
+                }
+            }
+            if report.passes == Some(false) {
                 std::process::exit(2);
             }
             Ok(())
@@ -216,6 +291,9 @@ async fn main() -> Result<()> {
             } else {
                 print_diff(&d);
             }
+            if d.incomplete && fail_on.is_some() {
+                std::process::exit(2);
+            }
             if let (Some(level), Some(worst)) = (fail_on, d.worst_new()) {
                 if worst >= Severity::from(level) {
                     std::process::exit(2);
@@ -227,14 +305,18 @@ async fn main() -> Result<()> {
 }
 
 fn dependency_file(path: &std::path::Path) -> Result<String> {
+    read_bounded(path, swot_core::dependencies::MAX_INPUT)
+}
+
+fn read_bounded(path: &std::path::Path, limit: usize) -> Result<String> {
     use std::io::Read;
     let file = std::fs::File::open(path).with_context(|| path.display().to_string())?;
     let mut buffer = String::new();
-    file.take((swot_core::dependencies::MAX_INPUT + 1) as u64)
-        .read_to_string(&mut buffer)?;
+    file.take((limit + 1) as u64).read_to_string(&mut buffer)?;
     anyhow::ensure!(
-        buffer.len() <= swot_core::dependencies::MAX_INPUT,
-        "dependency input exceeds 8 MiB"
+        buffer.len() <= limit,
+        "{} exceeds the input limit of {limit} bytes",
+        path.display()
     );
     Ok(buffer)
 }
@@ -361,6 +443,9 @@ fn print_event(e: &Event) {
 }
 
 fn print_diff(d: &Diff) {
+    if d.incomplete {
+        println!("The newer scan was incomplete. Missing findings were not rechecked.");
+    }
     if d.is_empty() {
         println!("no changes");
         return;

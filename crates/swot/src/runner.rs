@@ -107,9 +107,25 @@ pub async fn run(
     });
     let started = OffsetDateTime::now_utc();
     engine::run(&ctx, &modules).await;
-    let snap =
+    let mut snap =
         ctx.with_graph(|g| Snapshot::from_graph(target, started, OffsetDateTime::now_utc(), g));
+    snap.completed = Some(!ctx.is_cancelled());
     drop(ctx);
     let _ = forward.await;
     snap
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancellation_is_recorded_in_the_snapshot() {
+        let target = Target::parse("example.test", false).unwrap();
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let (events, _) = mpsc::unbounded_channel();
+        let snapshot = run(target, false, 20, vec![], BTreeMap::new(), cancel, events).await;
+        assert_eq!(snapshot.completed, Some(false));
+    }
 }

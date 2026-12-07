@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -31,10 +31,52 @@ test("SWOT crawls the fixture and does not resolve findings it could not recheck
   assert.equal(routes.get("/api/baseline"), "checked");
   assert.equal(routes.get("/openapi.json"), "checked");
 
+  const checksFor = (path) => Object.fromEntries(
+    result.assets.find((asset) => asset.attrs?.route === path).attrs.rule_checks
+      .map((check) => [check.rule, check.result]),
+  );
+  assert.equal(checksFor("/pages/baseline")["headers.csp.missing"], "passed");
+  assert.equal(checksFor("/pages/header-sample")["headers.csp.missing"], "finding");
+  assert.equal(checksFor("/api/baseline")["headers.csp.missing"], "not_applicable");
   const findings = result.findings.filter((finding) => finding.module === "headers");
   assert.deepEqual(findings.map((finding) => finding.observation.rule).sort(),
     ["headers.csp.missing", "headers.framing.missing", "headers.nosniff.missing"]);
   assert.ok(findings.every((finding) => finding.observation.route === "/pages/header-sample"));
+
+  const gate = async (args, exitCode) => {
+    try {
+      const { stdout } = await exec(binary, args);
+      assert.equal(exitCode, 0);
+      return JSON.parse(stdout);
+    } catch (error) {
+      assert.equal(error.code, exitCode);
+      return JSON.parse(error.stdout);
+    }
+  };
+  const supported = await gate(["coverage", first, "--json", "--min-percent", "100", "--require", "GET /pages/baseline"], 0);
+  assert.equal(supported.version, 1);
+  assert.equal(supported.scope, "known_routes");
+  assert.equal(supported.passes, true);
+
+  const contract = join(directory, "openapi.json");
+  await writeFile(contract, JSON.stringify({
+    openapi: "3.0.3", paths: { "/api/baseline": { get: {} }, "/api/missing": { get: {} } },
+  }));
+  const declared = await gate(["coverage", first, "--openapi", contract, "--min-percent", "100", "--require", "GET /api/missing", "--json"], 2);
+  assert.equal(declared.scope, "declared_operations");
+  assert.equal(declared.checked, 1);
+  assert.equal(declared.total, 2);
+  assert.deepEqual(declared.missing_required, ["GET /api/missing"]);
+
+  const interrupted = join(directory, "interrupted.json");
+  await writeFile(interrupted, JSON.stringify({ ...result, completed: false, findings: [] }));
+  const incompleteCoverage = await gate(["coverage", interrupted, "--min-percent", "100", "--json"], 2);
+  assert.equal(incompleteCoverage.checked, incompleteCoverage.total);
+  assert.equal(incompleteCoverage.passes, false);
+  const incompleteDiff = await gate(["diff", first, interrupted, "--fail-on", "critical", "--json"], 2);
+  assert.equal(incompleteDiff.incomplete, true);
+  assert.equal(incompleteDiff.resolved_findings.length, 0);
+  assert.equal(incompleteDiff.unverified_findings.length, 3);
 
   await exec(binary, ["scan", url, "--allow-private", "--only", "seed,http", "--skip", "ports", "--out", second], { timeout: 30000 });
   const withoutChecks = JSON.parse(await readFile(second, "utf8"));
@@ -58,15 +100,33 @@ test("route coverage records unavailable responses and never follows a redirect 
   const otherOrigin = `http://127.0.0.1:${other.address().port}`;
 
   const visited = new Set();
+  let hidden = "affected";
   const app = createServer((req, res) => {
     visited.add(req.url);
-    if (req.url === "/redirect") {
+    if (req.url === "/sitemap.xml") {
+      const origin = `http://127.0.0.1:${app.address().port}`;
+      res.writeHead(200, { "Content-Type": "application/xml" }).end(
+        `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${origin}/hidden</loc></url><url><loc>${otherOrigin}/outside</loc></url></urlset>`
+      );
+    } else if (req.url === "/hidden") {
+      if (hidden === "unavailable") {
+        res.writeHead(401).end();
+        return;
+      }
+      res.writeHead(200, hidden === "fixed" ? {
+        "Content-Type": "text/html",
+        "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+        "X-Content-Type-Options": "nosniff",
+      } : {"Content-Type": "text/html"}).end("Hidden by navigation");
+    } else if (req.url === "/error") {
+      res.writeHead(500, { "Content-Type": "text/plain" }).end('Traceback (most recent call last):\n  File "synthetic-private-marker.py"\nError: test');
+    } else if (req.url === "/redirect") {
       res.writeHead(302, { Location: otherOrigin + "/other" }).end();
     } else if (req.url === "/login") {
       res.writeHead(401).end();
     } else {
       const links = {
-        "/": '<a href="/redirect">Redirect</a><a href="/login">Login</a><a href="/one">One</a><a href="/search?q=sample">Search</a>',
+        "/": '<a href="/redirect">Redirect</a><a href="/login">Login</a><a href="/error">Error</a><a href="/one">One</a><a href="/search?q=sample">Search</a>',
         "/one": '<a href="/two">Two</a>',
         "/two": '<a href="/three">Three</a>',
       };
@@ -87,6 +147,30 @@ test("route coverage records unavailable responses and never follows a redirect 
   assert.equal(routes.get("/redirect").coverage_reason, "redirect_not_followed");
   assert.equal(routes.get("/three").coverage, "skipped");
   assert.equal(routes.get("/three").coverage_reason, "depth_limit");
+  assert.equal(routes.get("/hidden").route_source, "sitemap");
+  assert.equal(routes.get("/hidden").coverage, "checked");
+  const original = result.findings.filter((finding) => finding.observation?.route === "/hidden");
+  assert.equal(original.length, 3);
+  assert.ok(result.findings.some((finding) => finding.observation?.rule === "http.error.python-traceback"));
+  assert.ok(!JSON.stringify(result).includes("synthetic-private-marker.py"));
+
+  const followup = join(directory, "followup.json");
+  const scan = () => exec(binary, ["scan", target, "--allow-private", "--only", "seed,http,headers", "--skip", "ports", "--out", followup], { timeout: 30000 });
+  const compare = async () => JSON.parse((await exec(binary, ["diff", snapshot, followup, "--json"])).stdout);
+  await scan();
+  assert.equal((await compare()).persistent_findings.filter((f) => f.observation?.route === "/hidden").length, 3);
+  hidden = "unavailable";
+  await scan();
+  assert.equal((await compare()).unverified_findings.filter((f) => f.observation?.route === "/hidden").length, 3);
+
+  hidden = "fixed";
+  await scan();
+  assert.equal((await compare()).resolved_findings.filter((f) => f.observation?.route === "/hidden").length, 3);
+
+  hidden = "affected";
+  await scan();
+  assert.equal((await compare()).persistent_findings.filter((f) => f.observation?.route === "/hidden").length, 3);
+
   assert.equal(otherRequests, 0);
   assert.ok(!visited.has("/three"));
   assert.ok(!visited.has("/search?q=sample"));

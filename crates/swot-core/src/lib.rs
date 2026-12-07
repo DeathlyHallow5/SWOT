@@ -6,9 +6,11 @@
 //! the [`Scope`] guard, so a scan never leaves the target it was started for.
 
 pub mod assessment;
+pub mod coverage;
 pub mod dependencies;
 pub mod diff;
 pub mod engine;
+pub mod history;
 pub mod model;
 pub mod module;
 pub mod rate;

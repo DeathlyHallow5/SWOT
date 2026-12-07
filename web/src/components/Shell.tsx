@@ -17,18 +17,19 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
   const nav = [
     { href: "/", label: t("nav.overview"), active: path === "/" || path.startsWith("/scan") },
+    { href: "/dependencies/", label: t("nav.dependencies"), active: path.startsWith("/dependencies") },
     { href: "/settings/", label: t("nav.settings"), active: path.startsWith("/settings") },
   ];
   return (
     <div className="flex min-h-screen flex-col">
       <header className="chrome border-b border-line">
-        <div className="mx-auto flex h-14 max-w-7xl items-center gap-6 px-4 sm:px-6">
+        <div className="mx-auto flex min-h-14 max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2 sm:gap-x-6 sm:px-6">
           <Link href="/" className="flex items-center gap-2 font-extrabold tracking-tight">
             <Logo />
             <span className="text-lg">SWOT</span>
             <span className="num hidden rounded border border-line px-1.5 text-[11px] font-medium text-ink-3 sm:inline">3.0 α</span>
           </Link>
-          <nav className="flex items-center gap-1 text-sm font-semibold">
+          <nav className="order-last flex w-full flex-wrap items-center gap-1 text-sm font-semibold sm:order-none sm:w-auto">
             {nav.map((n) => (
               <Link
                 key={n.href}

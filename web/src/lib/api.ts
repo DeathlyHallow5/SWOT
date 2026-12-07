@@ -34,6 +34,35 @@ export interface Finding {
   classification?: { cve?: string; cwe?: string; cvss?: string; source: string };
 }
 
+export interface RuleCheck {
+  rule: string;
+  result: "passed" | "finding" | "not_applicable" | "unknown";
+}
+
+export type TriageStatus = "open" | "reviewed" | "accepted_risk" | "false_positive";
+
+export const TRIAGE_STATUSES: TriageStatus[] = ["open", "reviewed", "accepted_risk", "false_positive"];
+
+export interface Triage {
+  status: TriageStatus;
+  note: string;
+  revision: number;
+  updated: string | null;
+}
+
+export interface FindingHistory {
+  id: string;
+  first_seen: string | null;
+  last_seen: string | null;
+  truncated: boolean;
+  points: {
+    scan: number;
+    at: string;
+    state: "found" | "still_present" | "not_rechecked" | "resolved" | "reappeared";
+    finding?: number;
+  }[];
+}
+
 export interface RouteCoverage {
   method: string;
   route: string;
@@ -41,6 +70,8 @@ export interface RouteCoverage {
   state: "checked" | "unavailable" | "unobserved" | "observed" | "skipped";
   status?: number;
   reason?: string;
+  source?: string;
+  checks?: RuleCheck[];
 }
 
 export interface Assessment {
@@ -54,6 +85,7 @@ export interface DependencyAudit {
   advisories: number;
   skipped_ranges: number;
   matches: {
+    ecosystem: "crates.io" | "npm";
     package: string;
     version: string;
     advisory: string;
@@ -123,12 +155,14 @@ export interface Change {
   after: unknown;
 }
 export interface Diff {
+  incomplete?: boolean;
   new_assets: Asset[];
   gone_assets: Asset[];
   changed: Change[];
   new_findings: Finding[];
   resolved_findings: Finding[];
   unverified_findings?: Finding[];
+  persistent_findings?: Finding[];
 }
 
 export interface ModuleInfo {
@@ -202,11 +236,15 @@ export const api = {
   modules: () => call<ModuleInfo[]>("GET", "/modules"),
   targets: () => call<TargetRow[]>("GET", "/targets"),
   scans: (target?: string) => call<ScanRow[]>("GET", `/scans${target ? `?target=${encodeURIComponent(target)}` : ""}`),
-  scan: (id: number) => call<{ scan: ScanRow; snapshot: Snapshot | null }>("GET", `/scans/${id}`),
+  scan: (id: number) => call<{ scan: ScanRow; snapshot: Snapshot | null; triage?: Record<number, TriageStatus> }>("GET", `/scans/${id}`),
   start: (o: ScanOptions) => call<ScanRow>("POST", "/scans", o),
   cancel: (id: number) => call<void>("POST", `/scans/${id}/cancel`),
   remove: (id: number) => call<void>("DELETE", `/scans/${id}`),
   diff: (id: number, against?: number) => call<{ against: number; diff: Diff }>("GET", `/scans/${id}/diff${against ? `?against=${against}` : ""}`),
+  findingHistory: (id: number, index: number) => call<FindingHistory>("GET", `/scans/${id}/findings/${index}/history`),
+  findingTriage: (scan: number, index: number) => call<Triage>("GET", `/scans/${scan}/findings/${index}/triage`),
+  updateFindingTriage: (scan: number, index: number, value: Pick<Triage, "status" | "note" | "revision">) =>
+    call<Triage>("PUT", `/scans/${scan}/findings/${index}/triage`, value),
   auditDependencies: (inventory: string, advisories: string) =>
     call<DependencyAudit>("POST", "/dependencies/audit", { inventory, advisories }),
   assessment: (id: number, input: { openapi?: unknown; observations?: unknown; ai?: boolean; language: string }) =>

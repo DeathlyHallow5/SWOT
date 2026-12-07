@@ -140,6 +140,51 @@ pub(crate) fn route_findings(
         .collect()
 }
 
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub struct RuleCheck {
+    pub rule: String,
+    pub result: String,
+}
+
+/// Route-level rules supported by the offline and crawl coverage views.
+pub(crate) fn route_checks(
+    headers: &BTreeMap<String, String>,
+    findings: &[Finding],
+) -> Vec<RuleCheck> {
+    let html = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .and_then(|(_, value)| value.split(';').next())
+        .filter(|value| !value.trim().is_empty())
+        .map(|kind| kind.trim().eq_ignore_ascii_case("text/html"));
+    let cookies = headers
+        .iter()
+        .any(|(name, value)| name.eq_ignore_ascii_case("set-cookie") && !value.trim().is_empty());
+    [
+        ("headers.csp.missing", html),
+        ("headers.framing.missing", html),
+        ("headers.nosniff.missing", Some(true)),
+        ("headers.cookie.attributes", Some(cookies)),
+    ]
+    .into_iter()
+    .map(|(rule, applies)| {
+        let triggered = findings
+            .iter()
+            .any(|finding| finding.observation.as_ref().is_some_and(|o| o.rule == rule));
+        RuleCheck {
+            rule: rule.into(),
+            result: match applies {
+                None => "unknown",
+                Some(false) => "not_applicable",
+                Some(true) if triggered => "finding",
+                Some(true) => "passed",
+            }
+            .into(),
+        }
+    })
+    .collect()
+}
+
 pub(crate) fn rule_for_title(title: &str) -> &'static str {
     match title {
         "Missing HSTS header" => "headers.hsts.missing",
@@ -188,7 +233,7 @@ impl Module for Headers {
 
     async fn run(&self, ctx: &Ctx) -> anyhow::Result<()> {
         let apps = ctx.assets(AssetKind::WebApp);
-        let mut checked_roots = std::collections::HashSet::new();
+        let mut checked_roots = BTreeMap::new();
         let https: std::collections::HashSet<String> = apps
             .iter()
             .filter_map(|a| a.key.strip_prefix("https://").map(str::to_owned))
@@ -221,14 +266,22 @@ impl Module for Headers {
             if (300..400).contains(&status) {
                 continue;
             }
-            checked_roots.insert(app.key.clone());
-            for (sev, title, detail, fix) in issues(app.key.starts_with("https://"), &h) {
-                ctx.finding(
-                    observed_finding(sev, title, detail, fix, "GET", "/", status).on(app.id()),
-                );
+            let findings = issues(app.key.starts_with("https://"), &h)
+                .into_iter()
+                .map(|(sev, title, detail, fix)| {
+                    observed_finding(sev, title, detail, fix, "GET", "/", status).on(app.id())
+                })
+                .collect::<Vec<_>>();
+            let checks = route_checks(&h, &findings);
+            checked_roots.insert(app.key.clone(), checks.clone());
+            for finding in findings {
+                ctx.finding(finding);
             }
             if (200..300).contains(&status) {
-                ctx.asset(app.attr("headers_checked", true));
+                ctx.asset(app.attr("headers_checked", true).attr(
+                    "rule_checks",
+                    serde_json::to_value(checks).unwrap_or_default(),
+                ));
             }
         }
         for asset in ctx.assets(AssetKind::Url) {
@@ -255,20 +308,28 @@ impl Module for Headers {
             else {
                 continue;
             };
-            if route == "/" {
+            let checks = if route == "/" {
                 let origin = asset.key.trim_end_matches('/');
-                if !checked_roots.contains(origin) {
+                let Some(checks) = checked_roots.get(origin) else {
                     continue;
-                }
+                };
+                checks.clone()
             } else {
-                for finding in route_findings("GET", route, status, &headers) {
+                let findings = route_findings("GET", route, status, &headers);
+                let checks = route_checks(&headers, &findings);
+                for finding in findings {
                     ctx.finding(finding.on(asset.id()));
                 }
-            }
+                checks
+            };
             ctx.asset(
                 asset
                     .attr("coverage", "checked")
-                    .attr("coverage_reason", "headers_evaluated"),
+                    .attr("coverage_reason", "headers_evaluated")
+                    .attr(
+                        "rule_checks",
+                        serde_json::to_value(checks).unwrap_or_default(),
+                    ),
             );
         }
         Ok(())

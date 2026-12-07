@@ -1,7 +1,7 @@
 //! Bounded, read-only navigation of an explicitly selected HTTP origin.
 
 use super::http::{self, Probe};
-use crate::model::{Asset, AssetKind};
+use crate::model::{Asset, AssetKind, Finding, Observation, Severity, asset_id};
 use crate::module::Ctx;
 use scraper::{Html, Selector};
 use std::collections::{BTreeSet, VecDeque};
@@ -47,10 +47,39 @@ fn links(url: &Url, body: &str) -> Vec<Url> {
         .collect()
 }
 
-fn record(ctx: &Ctx, app: &str, url: &Url, state: &str, reason: &str, response: Option<&Probe>) {
+fn sitemap_links(origin: &Url, body: &str) -> Vec<Url> {
+    let Ok(document) = roxmltree::Document::parse(body) else {
+        return Vec::new();
+    };
+    let root = document.root_element();
+    if root.tag_name().name() != "urlset" {
+        return Vec::new();
+    }
+    root.children()
+        .filter(|node| node.has_tag_name("url"))
+        .filter_map(|node| {
+            node.children()
+                .find(|child| child.has_tag_name("loc"))?
+                .text()
+        })
+        .filter_map(|location| link(origin, origin, location.trim()))
+        .take(MAX_ROUTES)
+        .collect()
+}
+
+fn record(
+    ctx: &Ctx,
+    app: &str,
+    url: &Url,
+    source: &str,
+    state: &str,
+    reason: &str,
+    response: Option<&Probe>,
+) {
     let mut asset = Asset::new(AssetKind::Url, url.as_str(), "http")
         .attr("method", "GET")
         .attr("route", url.path())
+        .attr("route_source", source)
         .attr("coverage", state)
         .attr("coverage_reason", reason);
     if let Some(response) = response {
@@ -65,6 +94,39 @@ fn record(ctx: &Ctx, app: &str, url: &Url, state: &str, reason: &str, response: 
     }
 }
 
+fn diagnostic(ctx: &Ctx, url: &Url, response: &Probe) {
+    if !(500..600).contains(&response.status)
+        || !response.headers.get("content-type").is_some_and(|kind| {
+            kind.split(';')
+                .next()
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("text/plain"))
+        })
+    {
+        return;
+    }
+    let mut lines = response.body.lines();
+    if lines.next() != Some("Traceback (most recent call last):")
+        || !lines.any(|line| line.starts_with("  File "))
+    {
+        return;
+    }
+    let mut finding = Finding::new(
+        "http",
+        Severity::Low,
+        "Diagnostic traceback in an HTTP error response",
+    )
+    .on(asset_id(AssetKind::Url, url.as_str()))
+    .evidence("A server error returned a plain-text Python traceback and stack frame.")
+    .fix("Return a generic error to callers and keep stack frames in private server logs.");
+    finding.observation = Some(Box::new(Observation {
+        rule: "http.error.python-traceback".into(),
+        method: "GET".into(),
+        route: url.path().into(),
+        status: response.status,
+    }));
+    ctx.finding(finding);
+}
+
 pub(super) async fn run(
     ctx: &Ctx,
     client: &reqwest::Client,
@@ -74,11 +136,24 @@ pub(super) async fn run(
     root: &Probe,
 ) {
     let deadline = Instant::now() + TIME_BUDGET;
-    let mut queue = VecDeque::from([(start.clone(), 0)]);
+    let mut queue = VecDeque::from([(start.clone(), 0, "start")]);
     let mut discovered = BTreeSet::from([start.clone()]);
     let mut requests = 0;
     let mut overflow = false;
-    while let Some((url, depth)) = queue.pop_front() {
+    let mut sitemap = Vec::new();
+    if ctx.scope.ip_in_scope(ip)
+        && let Ok(url) = start.join("/sitemap.xml")
+        && let Ok(Some(response)) = timeout_at(deadline, async {
+            ctx.throttle().await.ok()?;
+            requests += 1;
+            http::get(client, url.as_str(), None).await
+        })
+        .await
+        && response.status == 200
+    {
+        sitemap = sitemap_links(&start, &response.body);
+    }
+    while let Some((url, depth, source)) = queue.pop_front() {
         let response;
         let observed = if url.path() == "/" {
             root
@@ -87,15 +162,15 @@ pub(super) async fn run(
                 break;
             }
             if depth > MAX_DEPTH {
-                record(ctx, app, &url, "skipped", "depth_limit", None);
+                record(ctx, app, &url, source, "skipped", "depth_limit", None);
                 continue;
             }
             if requests >= MAX_REQUESTS {
-                record(ctx, app, &url, "skipped", "request_limit", None);
+                record(ctx, app, &url, source, "skipped", "request_limit", None);
                 continue;
             }
             if !ctx.scope.ip_in_scope(ip) {
-                record(ctx, app, &url, "skipped", "outside_scope", None);
+                record(ctx, app, &url, source, "skipped", "outside_scope", None);
                 continue;
             }
             let attempt = timeout_at(deadline, async {
@@ -108,11 +183,19 @@ pub(super) async fn run(
                 Ok(Some(response)) => response,
                 Ok(None) if ctx.is_cancelled() => break,
                 Ok(None) => {
-                    record(ctx, app, &url, "unavailable", "request_failed", None);
+                    record(
+                        ctx,
+                        app,
+                        &url,
+                        source,
+                        "unavailable",
+                        "request_failed",
+                        None,
+                    );
                     continue;
                 }
                 Err(_) => {
-                    record(ctx, app, &url, "skipped", "time_limit", None);
+                    record(ctx, app, &url, source, "skipped", "time_limit", None);
                     continue;
                 }
             };
@@ -124,6 +207,7 @@ pub(super) async fn run(
                     ctx,
                     app,
                     &url,
+                    source,
                     "observed",
                     "response_received",
                     Some(observed),
@@ -148,15 +232,43 @@ pub(super) async fn run(
                 } else {
                     "redirect_not_followed"
                 };
-                record(ctx, app, &url, "unavailable", reason, Some(observed));
+                record(
+                    ctx,
+                    app,
+                    &url,
+                    source,
+                    "unavailable",
+                    reason,
+                    Some(observed),
+                );
                 redirect.into_iter().collect()
             }
             _ => {
-                record(ctx, app, &url, "unavailable", "http_status", Some(observed));
+                record(
+                    ctx,
+                    app,
+                    &url,
+                    source,
+                    "unavailable",
+                    "http_status",
+                    Some(observed),
+                );
+                diagnostic(ctx, &url, observed);
                 Vec::new()
             }
         };
-        for candidate in next {
+        let next_source = if (300..400).contains(&observed.status) {
+            "redirect"
+        } else {
+            "html"
+        };
+        let discovered_links = next
+            .into_iter()
+            .map(|candidate| (candidate, depth + 1, next_source));
+        let discovered_sitemap = std::mem::take(&mut sitemap)
+            .into_iter()
+            .map(|candidate| (candidate, 1, "sitemap"));
+        for (candidate, depth, source) in discovered_links.chain(discovered_sitemap) {
             if discovered.contains(&candidate) {
                 continue;
             }
@@ -165,7 +277,7 @@ pub(super) async fn run(
                 break;
             }
             discovered.insert(candidate.clone());
-            queue.push_back((candidate, depth + 1));
+            queue.push_back((candidate, depth, source));
         }
     }
     if overflow {
@@ -175,8 +287,8 @@ pub(super) async fn run(
         );
     }
     if ctx.is_cancelled() {
-        for (url, _) in queue {
-            record(ctx, app, &url, "skipped", "cancelled", None);
+        for (url, _, source) in queue {
+            record(ctx, app, &url, source, "skipped", "cancelled", None);
         }
     }
 }

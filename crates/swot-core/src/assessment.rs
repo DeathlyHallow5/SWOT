@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-const METHODS: &[&str] = &[
+pub(crate) const METHODS: &[&str] = &[
     "get", "head", "post", "put", "patch", "delete", "options", "trace",
 ];
 
@@ -32,6 +32,10 @@ pub struct RouteCoverage {
     pub status: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<headers::RuleCheck>,
 }
 
 #[derive(Default, Debug, Serialize)]
@@ -40,7 +44,7 @@ pub struct Assessment {
     pub findings: Vec<Finding>,
 }
 
-fn route_is_valid(route: &str) -> bool {
+pub(crate) fn route_is_valid(route: &str) -> bool {
     route.starts_with('/')
         && !route.starts_with("//")
         && route.len() <= 512
@@ -55,6 +59,83 @@ fn route_matches(pattern: &str, path: &str) -> bool {
         })
 }
 
+fn media_type(value: &str) -> Option<String> {
+    let value = value.split(';').next()?.trim().to_ascii_lowercase();
+    if value.len() > 128 {
+        return None;
+    }
+    let (kind, subtype) = value.split_once('/')?;
+    let token = |text: &str| {
+        !text.is_empty()
+            && text.bytes().all(|c| {
+                c.is_ascii_alphanumeric()
+                    || matches!(
+                        c,
+                        b'!' | b'#' | b'$' | b'&' | b'^' | b'_' | b'.' | b'+' | b'-'
+                    )
+            })
+    };
+    ((token(kind) && (token(subtype) || subtype == "*")) || value == "*/*").then_some(value)
+}
+
+fn content_type_finding(
+    method: &str,
+    route: &str,
+    status: u16,
+    actual: &str,
+    operation: &Value,
+) -> Option<Finding> {
+    if method == "HEAD" || matches!(status, 100..=199 | 204 | 205 | 304) {
+        return None;
+    }
+    let responses = operation.get("responses")?.as_object()?;
+    let response = responses
+        .get(&status.to_string())
+        .or_else(|| responses.get(&format!("{}XX", status / 100)))
+        .or_else(|| responses.get("default"))?;
+    if response.get("$ref").is_some() {
+        return None;
+    }
+    let types = response
+        .get("content")?
+        .as_object()?
+        .keys()
+        .map(|key| media_type(key))
+        .collect::<Option<Vec<_>>>()?;
+    let actual = media_type(actual)?;
+    if types.is_empty()
+        || actual.contains('*')
+        || types.iter().any(|expected| {
+            expected == "*/*"
+                || expected == &actual
+                || expected.strip_suffix("/*").is_some_and(|kind| {
+                    actual
+                        .split_once('/')
+                        .is_some_and(|(actual, _)| actual == kind)
+                })
+        })
+    {
+        return None;
+    }
+    let mut finding = Finding::new(
+        "openapi",
+        Severity::Info,
+        "Response Content-Type differs from OpenAPI",
+    )
+    .evidence(format!(
+        "Observed Content-Type: {actual}; expected: {}",
+        types.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
+    ))
+    .fix("Align the response media type and the OpenAPI response definition.");
+    finding.observation = Some(Box::new(Observation {
+        rule: "openapi.content-type.mismatch".into(),
+        method: method.into(),
+        route: route.into(),
+        status,
+    }));
+    Some(finding)
+}
+
 pub fn assess(
     snapshot: &Snapshot,
     spec: Option<&Value>,
@@ -64,7 +145,7 @@ pub fn assess(
         supplied.len() <= 200,
         "at most 200 response observations are allowed"
     );
-    let mut declared = BTreeSet::new();
+    let mut declared = BTreeMap::new();
     if let Some(spec) = spec {
         ensure!(
             spec.get("openapi")
@@ -89,8 +170,8 @@ pub fn assess(
                 "resolve OpenAPI path references before importing"
             );
             for method in METHODS {
-                if item.contains_key(*method) {
-                    declared.insert((method.to_uppercase(), path.clone()));
+                if let Some(operation) = item.get(*method) {
+                    declared.insert((method.to_uppercase(), path.clone()), operation);
                 }
             }
         }
@@ -102,6 +183,9 @@ pub fn assess(
 
     let mut observations = BTreeMap::new();
     let mut coverage = BTreeMap::new();
+    let mut media = BTreeMap::new();
+    let mut checks = BTreeMap::new();
+    let mut sources = BTreeMap::new();
     for asset in snapshot
         .assets
         .iter()
@@ -127,10 +211,26 @@ pub fn assess(
             .get("coverage_reason")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        coverage.insert(
-            ("GET".to_owned(), route.to_owned()),
-            (state, status, reason),
-        );
+        let key = ("GET".to_owned(), route.to_owned());
+        if let Some(value) = asset
+            .attrs
+            .get("headers")
+            .and_then(|headers| headers.get("content-type"))
+            .and_then(Value::as_str)
+        {
+            media.insert(key.clone(), value.to_owned());
+        }
+        if let Some(value) = asset.attrs.get("route_source").and_then(Value::as_str) {
+            sources.insert(key.clone(), value.to_owned());
+        }
+        if let Some(value) = asset
+            .attrs
+            .get("rule_checks")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+        {
+            checks.insert(key.clone(), value);
+        }
+        coverage.insert(key, (state, status, reason));
     }
     // A snapshot can cover multiple origins. Only use an unambiguous root observation.
     let mut roots = snapshot
@@ -168,10 +268,12 @@ pub fn assess(
     let mut result = Assessment::default();
     for ((method, route), (status, headers, private_response)) in observations {
         let success = (200..300).contains(&status);
+        let key = (method.clone(), route.clone());
+        checks.remove(&key);
         if success {
-            result
-                .findings
-                .extend(headers::route_findings(&method, &route, status, &headers));
+            let findings = headers::route_findings(&method, &route, status, &headers);
+            checks.insert(key.clone(), headers::route_checks(&headers, &findings));
+            result.findings.extend(findings);
         }
         if success
             && private_response
@@ -180,16 +282,32 @@ pub fn assess(
             result.findings.push(finding);
         }
         let state = if success { "checked" } else { "unavailable" };
-        coverage.insert((method, route), (state, Some(status), None));
+        media.remove(&key);
+        if let Some((_, value)) = headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        {
+            media.insert(key.clone(), value.clone());
+        }
+        sources.insert(
+            key.clone(),
+            if seen.contains(&key) {
+                "import"
+            } else {
+                "start"
+            }
+            .into(),
+        );
+        coverage.insert(key, (state, Some(status), None));
     }
     let mut covered: BTreeMap<_, RouteCoverage> = BTreeMap::new();
     for ((method, route), (state, status, reason)) in coverage {
         let key = (method.clone(), route.clone());
-        let declared_key = if declared.contains(&key) {
-            Some(key)
+        let declared_key = if declared.contains_key(&key) {
+            Some(key.clone())
         } else {
             let mut matching = declared
-                .iter()
+                .keys()
                 .filter(|(m, pattern)| m == &method && route_matches(pattern, &route));
             let first = matching.next();
             if matching.next().is_none() {
@@ -198,6 +316,14 @@ pub fn assess(
                 None
             }
         };
+        if let (Some(operation), Some(status), Some(actual)) = (
+            declared_key.as_ref().and_then(|key| declared.get(key)),
+            status,
+            media.get(&key),
+        ) && let Some(finding) = content_type_finding(&method, &route, status, actual, operation)
+        {
+            result.findings.push(finding);
+        }
         let row = RouteCoverage {
             method,
             route,
@@ -205,6 +331,8 @@ pub fn assess(
             state,
             status,
             reason,
+            source: sources.remove(&key),
+            checks: checks.remove(&key).unwrap_or_default(),
         };
         if let Some(key) = declared_key {
             covered
@@ -218,6 +346,8 @@ pub fn assess(
                             state: row.state,
                             status: row.status,
                             reason: row.reason.clone(),
+                            source: row.source.clone(),
+                            checks: row.checks.clone(),
                         };
                     }
                 })
@@ -226,7 +356,7 @@ pub fn assess(
             result.routes.push(row);
         }
     }
-    for (method, route) in declared {
+    for ((method, route), _) in declared {
         let row = covered.remove(&(method.clone(), route.clone()));
         result.routes.push(RouteCoverage {
             method,
@@ -234,7 +364,9 @@ pub fn assess(
             declared: true,
             state: row.as_ref().map_or("unobserved", |row| row.state),
             status: row.as_ref().and_then(|row| row.status),
-            reason: row.and_then(|row| row.reason),
+            reason: row.as_ref().and_then(|row| row.reason.clone()),
+            source: row.as_ref().and_then(|row| row.source.clone()),
+            checks: row.map(|row| row.checks).unwrap_or_default(),
         });
     }
     Ok(result)
@@ -316,6 +448,55 @@ mod tests {
     use crate::{Target, module::Graph};
     use serde_json::json;
     use time::OffsetDateTime;
+
+    #[test]
+    fn compares_observed_media_types_using_status_specific_contracts() {
+        let now = OffsetDateTime::now_utc();
+        let mut snapshot = Snapshot::from_graph(
+            Target::parse("example.test", false).unwrap(),
+            now,
+            now,
+            &Graph::default(),
+        );
+        snapshot.assets.push(
+            crate::model::Asset::new(AssetKind::Url, "http://example.test/items/42", "http")
+                .attr("route", "/items/42")
+                .attr("coverage", "checked")
+                .attr("route_source", "sitemap")
+                .attr("status", 200)
+                .attr(
+                    "headers",
+                    json!({"content-type":"text/plain; charset=utf-8"}),
+                ),
+        );
+        let spec = json!({"openapi":"3.0.3","paths":{
+            "/items/{id}":{"get":{"responses":{
+                "200":{"content":{"application/json":{}}}, "2XX":{"content":{"text/*":{}}}
+            }}},
+            "/control":{"get":{"responses":{"2XX":{"content":{"application/*":{}}}}}},
+            "/empty":{"get":{"responses":{"204":{"content":{"application/json":{}}}}}}
+        }});
+        let supplied = serde_json::from_value(json!([
+            {"method":"GET","route":"/control","status":201,"headers":{"Content-Type":"Application/JSON; charset=utf-8","X-Content-Type-Options":"nosniff"}},
+            {"method":"GET","route":"/empty","status":204,"headers":{"Content-Type":"text/plain","X-Content-Type-Options":"nosniff"}}
+        ])).unwrap();
+        let report = assess(&snapshot, Some(&spec), supplied).unwrap();
+        assert_eq!(report.findings.len(), 1);
+        assert_eq!(
+            report.findings[0].observation.as_ref().unwrap().route,
+            "/items/42"
+        );
+        assert_eq!(
+            report.findings[0].observation.as_ref().unwrap().rule,
+            "openapi.content-type.mismatch"
+        );
+        assert!(
+            report
+                .routes
+                .iter()
+                .any(|row| row.route == "/items/{id}" && row.source.as_deref() == Some("sitemap"))
+        );
+    }
 
     #[test]
     fn shared_cache_finding_requires_explicit_privacy_and_an_effective_directive() {

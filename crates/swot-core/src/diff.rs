@@ -19,6 +19,8 @@ pub struct Snapshot {
     pub started: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
     pub finished: OffsetDateTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed: Option<bool>,
     pub assets: Vec<Asset>,
     pub edges: Vec<Edge>,
     pub findings: Vec<Finding>,
@@ -44,6 +46,7 @@ impl Snapshot {
             target,
             started,
             finished,
+            completed: None,
             assets: g.assets.values().cloned().collect(),
             edges,
             findings,
@@ -73,17 +76,20 @@ pub struct Change {
 
 #[derive(Debug, Default, Serialize)]
 pub struct Diff {
+    pub incomplete: bool,
     pub new_assets: Vec<Asset>,
     pub gone_assets: Vec<Asset>,
     pub changed: Vec<Change>,
     pub new_findings: Vec<Finding>,
     pub resolved_findings: Vec<Finding>,
     pub unverified_findings: Vec<Finding>,
+    pub persistent_findings: Vec<Finding>,
 }
 
 impl Diff {
     pub fn is_empty(&self) -> bool {
-        self.new_assets.is_empty()
+        !self.incomplete
+            && self.new_assets.is_empty()
             && self.gone_assets.is_empty()
             && self.changed.is_empty()
             && self.new_findings.is_empty()
@@ -97,14 +103,42 @@ impl Diff {
     }
 }
 
-fn finding_key(f: &Finding) -> (String, String, Option<String>) {
-    (f.module.clone(), f.title.clone(), f.asset.clone())
+pub(crate) fn finding_key(f: &Finding) -> (String, String, String, String) {
+    let rule = f
+        .observation
+        .as_ref()
+        .map(|o| o.rule.as_str())
+        .or_else(|| {
+            (f.module == "headers").then(|| crate::scanners::headers::rule_for_title(&f.title))
+        })
+        .unwrap_or("legacy");
+    let discriminator = match rule {
+        "headers.cookie.attributes" => f
+            .title
+            .split_once(" without ")
+            .map_or(f.title.as_str(), |(name, _)| name),
+        "headers.version.disclosed" | "headers.configuration" | "legacy" => f.title.as_str(),
+        _ => "",
+    };
+    let location = f.asset.clone().unwrap_or_else(|| {
+        f.observation
+            .as_ref()
+            .map_or_else(String::new, |o| format!("{} {}", o.method, o.route))
+    });
+    (
+        f.module.clone(),
+        rule.into(),
+        location,
+        discriminator.into(),
+    )
 }
 
 pub fn diff(old: &Snapshot, new: &Snapshot) -> Diff {
     let o: BTreeMap<String, &Asset> = old.assets.iter().map(|a| (a.id(), a)).collect();
     let n: BTreeMap<String, &Asset> = new.assets.iter().map(|a| (a.id(), a)).collect();
+    let incomplete = new.completed == Some(false);
     let mut d = Diff {
+        incomplete,
         new_assets: n
             .iter()
             .filter(|(k, _)| !o.contains_key(*k))
@@ -112,7 +146,7 @@ pub fn diff(old: &Snapshot, new: &Snapshot) -> Diff {
             .collect(),
         gone_assets: o
             .iter()
-            .filter(|(k, _)| !n.contains_key(*k))
+            .filter(|(k, _)| !incomplete && !n.contains_key(*k))
             .map(|(_, a)| (*a).clone())
             .collect(),
         ..Diff::default()
@@ -139,52 +173,82 @@ pub fn diff(old: &Snapshot, new: &Snapshot) -> Diff {
         .filter(|f| !ok.contains(&finding_key(f)))
         .cloned()
         .collect();
+    d.persistent_findings = new
+        .findings
+        .iter()
+        .filter(|finding| ok.contains(&finding_key(finding)))
+        .cloned()
+        .collect();
     for finding in old
         .findings
         .iter()
         .filter(|f| !nk.contains(&finding_key(f)))
     {
         let checked = if finding.module == "headers" {
-            let rule = finding.observation.as_ref().map_or_else(
-                || crate::scanners::headers::rule_for_title(&finding.title),
-                |observation| observation.rule.as_str(),
-            );
-            finding
-                .asset
-                .as_ref()
-                .and_then(|id| n.get(id))
-                .is_some_and(|asset| {
-                    let evaluated = asset.attrs.get("coverage").and_then(|v| v.as_str())
-                        == Some("checked")
-                        || asset.attrs.get("headers_checked").and_then(|v| v.as_bool())
-                            == Some(true);
-                    let still_html = asset
-                        .attrs
-                        .get("headers")
-                        .and_then(|v| v.get("content-type"))
-                        .and_then(|v| v.as_str())
-                        .and_then(|value| value.split(';').next())
-                        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/html"));
-                    evaluated
-                        && match rule {
-                            "headers.csp.missing" | "headers.framing.missing" => still_html,
-                            "headers.hsts.missing" | "headers.version.disclosed" => {
-                                asset.kind == crate::model::AssetKind::WebApp
-                            }
-                            "headers.nosniff.missing" | "headers.cookie.attributes" => true,
-                            _ => false,
-                        }
-                })
+            header_rechecked(finding, |id| n.get(id).copied())
         } else {
             finding.observation.is_none()
         };
-        if checked {
+        if checked && !incomplete {
             d.resolved_findings.push(finding.clone());
         } else {
             d.unverified_findings.push(finding.clone());
         }
     }
     d
+}
+
+pub(crate) fn header_rechecked<'a>(
+    finding: &Finding,
+    lookup: impl FnOnce(&str) -> Option<&'a Asset>,
+) -> bool {
+    if finding.module != "headers" {
+        return false;
+    }
+    let rule = finding.observation.as_ref().map_or_else(
+        || crate::scanners::headers::rule_for_title(&finding.title),
+        |observation| observation.rule.as_str(),
+    );
+    finding
+        .asset
+        .as_ref()
+        .and_then(|id| lookup(id))
+        .is_some_and(|asset| {
+            let evaluated = asset.attrs.get("coverage").and_then(|v| v.as_str()) == Some("checked")
+                || asset.attrs.get("headers_checked").and_then(|v| v.as_bool()) == Some(true);
+            if !evaluated {
+                return false;
+            }
+            if let Some(result) = asset
+                .attrs
+                .get("rule_checks")
+                .and_then(|v| v.as_array())
+                .and_then(|checks| {
+                    checks
+                        .iter()
+                        .find(|check| check.get("rule").and_then(|v| v.as_str()) == Some(rule))
+                })
+                .and_then(|check| check.get("result"))
+                .and_then(|v| v.as_str())
+            {
+                return result == "passed";
+            }
+            let still_html = asset
+                .attrs
+                .get("headers")
+                .and_then(|v| v.get("content-type"))
+                .and_then(|v| v.as_str())
+                .and_then(|value| value.split(';').next())
+                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/html"));
+            match rule {
+                "headers.csp.missing" | "headers.framing.missing" => still_html,
+                "headers.hsts.missing" | "headers.version.disclosed" => {
+                    asset.kind == crate::model::AssetKind::WebApp
+                }
+                "headers.nosniff.missing" | "headers.cookie.attributes" => true,
+                _ => false,
+            }
+        })
 }
 
 #[cfg(test)]
@@ -200,6 +264,7 @@ mod tests {
             target: t,
             started: now,
             finished: now,
+            completed: None,
             assets,
             edges: vec![],
             findings,
