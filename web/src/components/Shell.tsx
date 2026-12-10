@@ -27,7 +27,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <Link href="/" className="flex items-center gap-2 font-extrabold tracking-tight">
             <Logo />
             <span className="text-lg">Adrenaline</span>
-            <span className="num hidden rounded border border-line px-1.5 text-[11px] font-medium text-ink-3 sm:inline">3.0 α</span>
+            <span className="num hidden rounded border border-line px-1.5 text-[11px] font-medium text-ink-3 sm:inline">1.0 α</span>
           </Link>
           <nav className="order-last flex w-full flex-wrap items-center gap-1 text-sm font-semibold sm:order-none sm:w-auto">
             {nav.map((n) => (
