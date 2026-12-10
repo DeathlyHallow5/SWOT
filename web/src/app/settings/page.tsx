@@ -103,6 +103,7 @@ export default function SettingsPage() {
             <ul className="mt-3 space-y-1.5 text-ink-2">
               <li>{s.data.allow_private ? t("settings.privateOn") : t("settings.privateOff")}</li>
               <li>{s.data.allow_intrusive ? t("settings.intrusiveOn") : t("settings.intrusiveOff")}</li>
+              <li>{s.data.webhook ? t("settings.webhookOn") : t("settings.webhookOff")}</li>
               <li>
                 {t("settings.maxRate")}: <span className="num">{s.data.max_rate} req/s</span>
               </li>

@@ -16,6 +16,7 @@ mod db;
 mod runner;
 mod server;
 mod ui;
+mod webhook;
 
 #[derive(Parser)]
 #[command(
@@ -68,6 +69,24 @@ enum Cmd {
         /// Exit with status 2 if the newer scan is incomplete or a new finding meets this severity.
         #[arg(long, value_enum)]
         fail_on: Option<Level>,
+        /// Also write SARIF 2.1.0 of the newer scan with baseline states from the older one.
+        #[arg(long, value_name = "PATH")]
+        sarif: Option<PathBuf>,
+    },
+    /// Write a saved scan as SARIF 2.1.0 or a CycloneDX 1.6 SBOM with VEX analysis.
+    Export {
+        #[arg(value_enum)]
+        format: ExportFormat,
+        snapshot: PathBuf,
+        /// Earlier snapshot; SARIF results then carry new / unchanged / absent baseline states.
+        #[arg(long)]
+        baseline: Option<PathBuf>,
+        /// Extra product maps (TOML) for package URLs in CycloneDX components.
+        #[arg(long)]
+        products: Vec<PathBuf>,
+        /// Output file; standard output when omitted.
+        #[arg(long, short)]
+        out: Option<PathBuf>,
     },
     /// Run the web API (and, once built in, the dashboard).
     Serve {
@@ -95,6 +114,12 @@ enum Cmd {
         /// Extra product maps (TOML) linking technology names to advisory packages.
         #[arg(long)]
         products: Vec<PathBuf>,
+        /// POST a JSON notice with new finding ids and counts here after each finished scan.
+        #[arg(long, env = "SWOT_WEBHOOK_URL", value_name = "URL")]
+        webhook: Option<String>,
+        /// HMAC-SHA256 secret for the webhook signature header.
+        #[arg(long, env = "SWOT_WEBHOOK_SECRET", hide_env_values = true)]
+        webhook_secret: Option<String>,
     },
     /// List available modules.
     Modules,
@@ -150,9 +175,21 @@ struct ScanArgs {
     /// Save the result as a snapshot for `swot diff`.
     #[arg(long, short)]
     out: Option<PathBuf>,
+    /// Also write the findings as SARIF 2.1.0.
+    #[arg(long, value_name = "PATH")]
+    sarif: Option<PathBuf>,
+    /// Also write the inventory and findings as a CycloneDX 1.6 SBOM.
+    #[arg(long, value_name = "PATH")]
+    cyclonedx: Option<PathBuf>,
     /// Print the event stream as JSON lines.
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ExportFormat {
+    Sarif,
+    Cyclonedx,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -374,26 +411,66 @@ async fn main() -> Result<()> {
             token,
             advisories,
             products,
+            webhook,
+            webhook_secret,
         } => {
             let knowledge = runner::Knowledge::load(&advisories, &products)?;
+            let webhook = webhook
+                .filter(|u| !u.trim().is_empty())
+                .map(|u| webhook::Webhook::parse(&u, webhook_secret))
+                .transpose()?;
             serve(
                 listen,
                 db,
-                allow_private,
-                allow_intrusive,
-                max_rate,
-                token,
-                knowledge,
+                server::Config {
+                    allow_private,
+                    allow_intrusive,
+                    max_rate,
+                    token: token.filter(|t| !t.is_empty()),
+                    knowledge,
+                    webhook,
+                },
             )
             .await
+        }
+        Cmd::Export {
+            format,
+            snapshot,
+            baseline,
+            products,
+            out,
+        } => {
+            let snapshot = load(&snapshot)?;
+            let value = match format {
+                ExportFormat::Sarif => {
+                    let baseline = baseline.map(|p| load(&p)).transpose()?;
+                    let d = baseline.as_ref().map(|old| diff(old, &snapshot));
+                    swot_core::export::sarif(&snapshot, d.as_ref())
+                }
+                ExportFormat::Cyclonedx => {
+                    let knowledge = runner::Knowledge::load(&[], &products)?;
+                    swot_core::export::cyclonedx(
+                        &snapshot,
+                        &knowledge.products,
+                        &Default::default(),
+                    )
+                }
+            };
+            write_json(out.as_deref(), &value)?;
+            Ok(())
         }
         Cmd::Diff {
             old,
             new,
             json,
             fail_on,
+            sarif,
         } => {
-            let d = diff(&load(&old)?, &load(&new)?);
+            let (old, new) = (load(&old)?, load(&new)?);
+            let d = diff(&old, &new);
+            if let Some(path) = &sarif {
+                write_json(Some(path), &swot_core::export::sarif(&new, Some(&d)))?;
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&d)?);
             } else {
@@ -418,6 +495,19 @@ fn dependency_file(path: &std::path::Path) -> Result<String> {
 
 fn read_bounded(path: &std::path::Path, limit: usize) -> Result<String> {
     runner::read_bounded(path, limit)
+}
+
+/// Pretty JSON to `path`, or to standard output without one.
+fn write_json(path: Option<&std::path::Path>, value: &serde_json::Value) -> Result<()> {
+    let text = serde_json::to_string_pretty(value)?;
+    match path {
+        Some(path) => {
+            std::fs::write(path, text).with_context(|| path.display().to_string())?;
+            eprintln!("saved {}", path.display());
+        }
+        None => println!("{text}"),
+    }
+    Ok(())
 }
 
 fn load(p: &PathBuf) -> Result<Snapshot> {
@@ -511,38 +601,35 @@ async fn scan(a: ScanArgs) -> Result<()> {
             .with_context(|| out.display().to_string())?;
         eprintln!("saved {}", out.display());
     }
+    if let Some(path) = &a.sarif {
+        write_json(Some(path), &swot_core::export::sarif(&snap, None))?;
+    }
+    if let Some(path) = &a.cyclonedx {
+        write_json(
+            Some(path),
+            &swot_core::export::cyclonedx(&snap, &knowledge.products, &Default::default()),
+        )?;
+    }
     Ok(())
 }
 
-async fn serve(
-    listen: SocketAddr,
-    db: PathBuf,
-    allow_private: bool,
-    allow_intrusive: bool,
-    max_rate: u32,
-    token: Option<String>,
-    knowledge: runner::Knowledge,
-) -> Result<()> {
-    let token = token.filter(|t| !t.is_empty());
+async fn serve(listen: SocketAddr, db: PathBuf, cfg: server::Config) -> Result<()> {
     anyhow::ensure!(
-        listen.ip().is_loopback() || token.is_some(),
+        listen.ip().is_loopback() || cfg.token.is_some(),
         "listening on {listen} needs --token (or SWOT_TOKEN)"
     );
-    let records = knowledge.advisories.len();
+    let records = cfg.knowledge.advisories.len();
+    let webhook = cfg.webhook.is_some();
     let app = server::app(
         db::Db::open(&db).with_context(|| db.display().to_string())?,
-        server::Config {
-            allow_private,
-            allow_intrusive,
-            max_rate,
-            token,
-            knowledge,
-        },
+        cfg,
     );
     let listener = tokio::net::TcpListener::bind(listen).await?;
     eprintln!(
-        "SWOT {} listening on http://{listen} · {records} advisory records loaded",
-        env!("CARGO_PKG_VERSION")
+        "{} {} listening on http://{listen} · {records} advisory records loaded{}",
+        swot_core::PRODUCT,
+        env!("CARGO_PKG_VERSION"),
+        if webhook { " · webhook on" } else { "" }
     );
     axum::serve(listener, server::router(app))
         .with_graceful_shutdown(async {

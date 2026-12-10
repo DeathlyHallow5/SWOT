@@ -78,10 +78,20 @@ fn default_rate() -> u32 {
 }
 
 /// Local knowledge a scan correlates its inventory with. Loaded once per process and shared.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Knowledge {
     pub advisories: Arc<Catalogue>,
     pub products: Arc<Products>,
+}
+
+impl Default for Knowledge {
+    /// No advisory records, the built-in product map.
+    fn default() -> Self {
+        Self {
+            advisories: Arc::default(),
+            products: Arc::new(Products::builtin()),
+        }
+    }
 }
 
 impl Knowledge {

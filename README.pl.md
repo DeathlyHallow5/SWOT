@@ -44,6 +44,8 @@ Zastąp `example.test` celem, który masz zgodę testować. Adresy prywatne są 
 
 Skan zapisuje też akceptowane wersje TLS, preferowany zestaw szyfrów i `security.txt` każdej usługi HTTPS, a każde ustalenie ma stały identyfikator reguły.
 
+Każdy zapisany skan eksportuje się jako SARIF 2.1.0 (`--sarif`, `swot export sarif`) do skanowania kodu na GitHubie i w IDE oraz jako SBOM CycloneDX 1.6 z analizą VEX z Twojego przeglądu (`--cyclonedx`, `swot export cyclonedx`). `swot serve --webhook URL` zgłasza nowe ustalenia po każdym skanie, przekazując tylko identyfikatory i liczniki. Zobacz [DEVELOPMENT.md](DEVELOPMENT.md#sarif-cyclonedx-and-the-webhook).
+
 Aby przeskanować URL jako zalogowany użytkownik, przekaż nagłówki żądania przez `--headers-file headers.txt` (jeden `Nazwa: wartość` w wierszu) lub `--header "Authorization: Bearer …"`, albo wypełnij pole **Nagłówki uwierzytelniania** w panelu. Są wysyłane tylko do origin tego adresu; migawki, baza i raporty zachowują wyłącznie nazwy nagłówków. Zobacz [DEVELOPMENT.md](DEVELOPMENT.md#authenticated-scanning).
 
 Aby zgłaszać znane podatności wykrytych wersji technologii, przekaż lokalne rekordy OSV przez `--advisories ./osv/` do `swot scan` lub `swot serve`. `swot advisories ./osv/` sprawdza pliki i wymienia objęte produkty. Takie ustalenia zawierają identyfikator biuletynu, CVE, CWE i CVSS i są oznaczone jako wstępne do czasu weryfikacji. Szczegóły w [DEVELOPMENT.md](DEVELOPMENT.md#advisory-correlation).

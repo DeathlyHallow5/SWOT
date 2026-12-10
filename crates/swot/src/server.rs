@@ -35,6 +35,8 @@ pub struct Config {
     pub token: Option<String>,
     /// Advisory records and product map loaded at start-up, shared by every scan.
     pub knowledge: runner::Knowledge,
+    /// Where to report new findings after a scan finishes.
+    pub webhook: Option<crate::webhook::Webhook>,
 }
 
 struct Live {
@@ -98,6 +100,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/scans/{id}/cancel", post(cancel_scan))
         .route("/scans/{id}/events", get(events))
         .route("/scans/{id}/diff", get(scan_diff))
+        .route("/scans/{id}/export/sarif", get(export_sarif))
+        .route("/scans/{id}/export/cyclonedx", get(export_cyclonedx))
         .route("/scans/{id}/findings/{index}/history", get(finding_history))
         .route("/scans/{id}/assessment", post(assessment))
         .route(
@@ -250,9 +254,96 @@ async fn start_scan(
         }
         // Dropping the sender ends every live event stream of this scan.
         a.live.lock().expect("live").remove(&id);
+        if status == "done" {
+            notify(&a, id, &snap).await;
+        }
     });
     let row = app.db.scan(id)?.ok_or_else(not_found)?;
     Ok((StatusCode::CREATED, Json(row)))
+}
+
+/// Send the webhook for a finished scan when it has new findings against the previous finished
+/// scan of the target (or any findings, for a first scan). Failures are logged, never retried.
+async fn notify(app: &App, id: i64, snapshot: &swot_core::diff::Snapshot) {
+    let Some(hook) = &app.cfg.webhook else {
+        return;
+    };
+    let body = (|| -> anyhow::Result<Option<Value>> {
+        let row = app
+            .db
+            .scan(id)?
+            .ok_or_else(|| anyhow::anyhow!("scan {id} vanished"))?;
+        let previous = app.db.previous(id)?;
+        let diff = match previous {
+            Some(against) => app
+                .db
+                .snapshot(against)?
+                .map(|old| (against, diff(&old, snapshot))),
+            None => None,
+        };
+        Ok(crate::webhook::payload(
+            &row,
+            snapshot,
+            diff.as_ref().map(|(against, d)| (*against, d)),
+        ))
+    })();
+    match body {
+        Ok(Some(payload)) => match crate::webhook::send(hook, &payload).await {
+            Ok(status) => tracing::info!("scan {id}: webhook delivered (HTTP {status})"),
+            Err(e) => tracing::warn!("scan {id}: webhook failed: {e:#}"),
+        },
+        Ok(None) => {}
+        Err(e) => tracing::warn!("scan {id}: webhook skipped: {e:#}"),
+    }
+}
+
+fn attachment(name: String, body: Value) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "application/json".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{name}\""),
+            ),
+        ],
+        body.to_string(),
+    )
+        .into_response()
+}
+
+/// SARIF 2.1.0 of a saved scan. With `against`, results carry baseline states from that scan.
+async fn export_sarif(State(app): S, Path(id): Path<i64>, Query(q): Query<DiffQ>) -> R<Response> {
+    let snapshot = app.db.snapshot(id)?.ok_or_else(not_found)?;
+    let baseline = match q.against {
+        Some(against) => Some(diff(
+            &app.db.snapshot(against)?.ok_or_else(not_found)?,
+            &snapshot,
+        )),
+        None => None,
+    };
+    let log = swot_core::export::sarif(&snapshot, baseline.as_ref());
+    Ok(attachment(
+        format!(
+            "{}-scan-{id}.sarif",
+            swot_core::PRODUCT.to_ascii_lowercase()
+        ),
+        log,
+    ))
+}
+
+/// CycloneDX 1.6 of a saved scan, with manual review as the VEX analysis of each vulnerability.
+async fn export_cyclonedx(State(app): S, Path(id): Path<i64>) -> R<Response> {
+    let row = app.db.scan(id)?.ok_or_else(not_found)?;
+    let snapshot = app.db.snapshot(id)?.ok_or_else(not_found)?;
+    let reviews = app.db.finding_reviews(&row.target, &snapshot)?;
+    let bom = swot_core::export::cyclonedx(&snapshot, &app.cfg.knowledge.products, &reviews);
+    Ok(attachment(
+        format!(
+            "{}-scan-{id}.cdx.json",
+            swot_core::PRODUCT.to_ascii_lowercase()
+        ),
+        bom,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -547,7 +638,7 @@ async fn get_settings(State(app): S) -> R<Json<Value>> {
         keys.insert(name.to_string(), v);
     }
     Ok(Json(
-        json!({ "keys": keys, "allow_private": app.cfg.allow_private, "allow_intrusive": app.cfg.allow_intrusive, "max_rate": app.cfg.max_rate }),
+        json!({ "keys": keys, "allow_private": app.cfg.allow_private, "allow_intrusive": app.cfg.allow_intrusive, "max_rate": app.cfg.max_rate, "webhook": app.cfg.webhook.is_some() }),
     ))
 }
 
@@ -583,6 +674,7 @@ mod tests {
                 max_rate: 100,
                 token: token.map(str::to_owned),
                 knowledge: Default::default(),
+                webhook: None,
             },
         ))
     }
@@ -719,6 +811,7 @@ mod tests {
                 max_rate: 100,
                 token: None,
                 knowledge: Default::default(),
+                webhook: None,
             },
         ));
         let (status, timeline) = call(
@@ -871,6 +964,7 @@ mod tests {
                 max_rate: 100,
                 token: None,
                 knowledge: Default::default(),
+                webhook: None,
             },
         );
         let r = router(app.clone());
@@ -938,6 +1032,83 @@ mod tests {
         ] {
             assert!(!text.contains("secret"), "{text}");
         }
+    }
+
+    #[tokio::test]
+    async fn exports_sarif_and_cyclonedx_with_review() {
+        use swot_core::{Asset, AssetKind, Finding, Graph, Severity, diff::Snapshot};
+        let db = Db::memory().unwrap();
+        let app = app(
+            db,
+            Config {
+                allow_private: false,
+                allow_intrusive: false,
+                max_rate: 100,
+                token: None,
+                knowledge: Default::default(),
+                webhook: None,
+            },
+        );
+        let r = router(app.clone());
+        let target = "https://app.example.test/";
+        let tech =
+            Asset::new(AssetKind::Technology, "jQuery@3.4.1", "http").attr("category", "library");
+        let finding = Finding::new("advisories", Severity::High, "Known vulnerability")
+            .on(tech.id())
+            .rule("advisories.match");
+        let mut graph = Graph::default();
+        graph.assets.insert(tech.id(), tech);
+        graph.findings.push(finding);
+        let at = time::OffsetDateTime::UNIX_EPOCH;
+        let snapshot = Snapshot::from_graph(Target::parse(target, false).unwrap(), at, at, &graph);
+        let first = app.db.create_scan("app.example.test", &json!({})).unwrap();
+        app.db.finish_scan(first, "done", &snapshot).unwrap();
+        let second = app.db.create_scan("app.example.test", &json!({})).unwrap();
+        app.db.finish_scan(second, "done", &snapshot).unwrap();
+        let (status, review) = call(
+            &r,
+            "PUT",
+            &format!("/api/scans/{second}/findings/0/triage"),
+            Some(json!({"status":"false_positive","note":"Bundled copy is patched.","revision":0})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{review}");
+
+        let (status, sarif) = call(
+            &r,
+            "GET",
+            &format!("/api/scans/{second}/export/sarif?against={first}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(sarif["version"], "2.1.0");
+        assert_eq!(sarif["runs"][0]["results"][0]["baselineState"], "unchanged");
+        assert_eq!(sarif["runs"][0]["results"][0]["ruleId"], "advisories.match");
+        let (status, bom) = call(
+            &r,
+            "GET",
+            &format!("/api/scans/{second}/export/cyclonedx"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bom["bomFormat"], "CycloneDX");
+        assert_eq!(bom["components"][0]["purl"], "pkg:npm/jquery@3.4.1");
+        assert_eq!(
+            bom["vulnerabilities"][0]["analysis"]["state"],
+            "false_positive"
+        );
+        assert_eq!(
+            bom["vulnerabilities"][0]["analysis"]["detail"],
+            "Bundled copy is patched."
+        );
+        assert_eq!(
+            call(&r, "GET", "/api/scans/999/export/sarif", None).await.0,
+            StatusCode::NOT_FOUND
+        );
+        let (_, settings) = call(&r, "GET", "/api/settings", None).await;
+        assert_eq!(settings["webhook"], false);
     }
 
     #[tokio::test]

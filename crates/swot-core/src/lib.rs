@@ -5,6 +5,13 @@
 //! Every network request goes through the shared [`RateLimiter`] and every discovered host through
 //! the [`Scope`] guard, so a scan never leaves the target it was started for.
 
+/// Product name used in tool metadata, URNs and property namespaces.
+pub const PRODUCT: &str = "SWOT";
+/// Repository the exports point to as the tool's information URI.
+pub const REPOSITORY: &str = "https://github.com/DeathlyHallow5/SWOT";
+/// Version of the engine, which the CLI shares.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub mod advisories;
 pub mod assessment;
 pub mod auth;
@@ -12,6 +19,7 @@ pub mod coverage;
 pub mod dependencies;
 pub mod diff;
 pub mod engine;
+pub mod export;
 pub mod history;
 pub mod model;
 pub mod module;

@@ -231,6 +231,8 @@ export interface Settings {
   allow_private: boolean;
   allow_intrusive?: boolean;
   max_rate: number;
+  /** A webhook for new findings is configured on the server. */
+  webhook?: boolean;
 }
 
 export class ApiError extends Error {
@@ -294,6 +296,16 @@ export const api = {
   settings: () => call<Settings>("GET", "/settings"),
   saveKeys: (keys: Record<string, string | null>) => call<Settings>("PUT", "/settings", { keys }),
 };
+
+/** Download link for a saved scan as SARIF or CycloneDX; `against` adds SARIF baseline states. */
+export function exportUrl(id: number, format: "sarif" | "cyclonedx", against?: number): string {
+  const p = new URLSearchParams();
+  if (format === "sarif" && against) p.set("against", String(against));
+  const t = getToken();
+  if (t) p.set("token", t);
+  const q = p.toString();
+  return `/api/scans/${id}/export/${format}${q ? `?${q}` : ""}`;
+}
 
 export function eventsUrl(id: number, after = 0): string {
   const p = new URLSearchParams();

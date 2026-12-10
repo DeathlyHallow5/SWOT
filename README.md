@@ -44,6 +44,8 @@ Replace `example.test` with an authorized target. Private addresses are blocked 
 
 Scans also record accepted TLS versions, the preferred cipher suite and `security.txt` of every HTTPS service, and every finding carries a stable rule identifier.
 
+Any saved scan exports as SARIF 2.1.0 (`--sarif`, `swot export sarif`) for GitHub code scanning and IDEs, and as a CycloneDX 1.6 SBOM with VEX analysis from your manual review (`--cyclonedx`, `swot export cyclonedx`). `swot serve --webhook URL` reports new findings after each scan with identifiers and counts only. See [DEVELOPMENT.md](DEVELOPMENT.md#sarif-cyclonedx-and-the-webhook).
+
 To scan a URL as a signed-in user, pass request headers with `--headers-file headers.txt` (one `Name: value` per line) or `--header "Authorization: Bearer …"`, or use the **Authentication headers** field in the dashboard. They are sent only to the origin of that URL; snapshots, the database and reports keep the header names only. See [DEVELOPMENT.md](DEVELOPMENT.md#authenticated-scanning).
 
 To report known vulnerabilities of detected technology versions, pass local OSV records with `--advisories ./osv/` to `swot scan` or `swot serve`. `swot advisories ./osv/` checks the files and lists the products they cover. These findings carry the advisory id, CVE, CWE and CVSS and are marked as tentative until verified. See [DEVELOPMENT.md](DEVELOPMENT.md#advisory-correlation).

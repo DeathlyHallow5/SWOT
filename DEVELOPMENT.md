@@ -112,6 +112,46 @@ a scan without loaded records leaves it as not rechecked. See the
 [advisory fixture](labs/advisories/README.md) and the
 [vulnerability-scanner roadmap](docs/ROADMAP-VULN.ru.md).
 
+## SARIF, CycloneDX and the webhook
+
+Every saved scan exports as **SARIF 2.1.0** and as a **CycloneDX 1.6** SBOM. Pass `--sarif PATH`
+and `--cyclonedx PATH` to `swot scan`, `--sarif PATH` to `swot diff`, or convert a snapshot later:
+
+```sh
+swot export sarif scan.json --out scan.sarif
+swot export sarif new.json --baseline old.json --out changes.sarif
+swot export cyclonedx scan.json --out bom.cdx.json
+swot dependencies bom.cdx.json --advisories ./osv/records.json
+```
+
+In SARIF, one rule per rule identifier, one result per finding. Severity sets the level (`error`
+for critical and high, `warning` for medium, `note` for low and info) and GitHub's
+`security-severity`; confidence sets `rank` (25, 60, 100); the stable finding id is in
+`partialFingerprints`. Locations are the web app or route URL, `dns:host` for names and a URN for
+other assets. Evidence stays out of the log. With a baseline, results carry `baselineState`:
+`new`, `unchanged`, `absent` for resolved findings, and `unchanged` plus
+`properties.recheck = not_rechecked` for findings the newer scan could not recheck. The test suite
+validates the output against the bundled official schema (`crates/swot-core/schemas`).
+
+In CycloneDX, technologies become components with a PURL when the product map knows the package,
+web apps become services with their routes, `uses` edges become dependencies, and every finding
+becomes a `vulnerabilities` entry with the advisory id or rule id, CVSS rating, CWE, recommendation
+and an `analysis` block: `in_triage` without a review, `exploitable` for **Reviewed**,
+`exploitable` with `response: will_not_fix` for **Risk accepted**, `false_positive` for **False
+positive**, with the note as `detail`. The server applies stored reviews
+(`GET /api/scans/{id}/export/cyclonedx`); the CLI exports `in_triage`. The SARIF endpoint is
+`GET /api/scans/{id}/export/sarif[?against=ID]`. The dashboard has both as download buttons on a
+saved scan.
+
+`swot serve --webhook https://hooks.example.test/swot --webhook-secret S` (or `SWOT_WEBHOOK_URL`
+and `SWOT_WEBHOOK_SECRET`) sends one POST after every finished scan that has new findings
+compared with the previous finished scan of the target, or any findings for a first scan. The body
+holds the scan metadata, severity counts, `against`, the counts of resolved and not-rechecked
+findings and `new_findings` with id, rule, module, severity and title. No evidence, detail or
+remediation text is sent. Headers: `X-SWOT-Event: scan.finished` and, with a secret,
+`X-SWOT-Signature: sha256=<hex HMAC-SHA256 of the raw body>`. Ten-second timeout, redirects not
+followed, no retries; failures are logged.
+
 ## Authenticated scanning
 
 A scan of an http(s) URL target can carry request headers, so the crawl sees what a signed-in

@@ -298,6 +298,37 @@ impl Db {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Manual reviews of the snapshot's findings, keyed by stable finding id. Findings without a
+    /// review are absent.
+    pub fn finding_reviews(
+        &self,
+        target: &str,
+        snapshot: &Snapshot,
+    ) -> Result<std::collections::BTreeMap<String, swot_core::export::Review>> {
+        let ids = snapshot
+            .findings
+            .iter()
+            .map(|finding| swot_core::history::finding_id(target, finding))
+            .collect::<Vec<_>>();
+        let ids = serde_json::to_string(&ids)?;
+        let conn = self.c();
+        let mut query = conn.prepare(
+            "SELECT triage.finding_id, triage.status, triage.note FROM json_each(?1) item
+             JOIN finding_triage triage ON triage.finding_id = item.value",
+        )?;
+        Ok(query
+            .query_map([ids], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    swot_core::export::Review {
+                        status: row.get(1)?,
+                        note: row.get(2)?,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn finding_triage(&self, finding_id: &str) -> Result<Triage> {
         Ok(self
             .c()

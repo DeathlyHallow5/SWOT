@@ -1,10 +1,10 @@
 "use client";
 
-import { Download, RotateCw, Square, Trash2 } from "lucide-react";
+import { Download, FileCode, RotateCw, Square, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { api, eventsUrl, type ScanRow, type Severity, type Snapshot, type Stamped, type TriageStatus, sevRank } from "@/lib/api";
+import { api, eventsUrl, exportUrl, type ScanRow, type Severity, type Snapshot, type Stamped, type TriageStatus, sevRank } from "@/lib/api";
 import { downloadReport } from "@/lib/report";
 import { type Key, useFormat, useI18n } from "@/lib/i18n";
 import { apply, emptyState, fromSnapshot, type ScanState } from "@/lib/scan-state";
@@ -148,9 +148,17 @@ function ScanView() {
                 row && (
                   <>
                     {row.id === id && snapshot && (
-                      <button onClick={() => downloadReport(row, snapshot, lang, t)} className="inline-flex h-9 items-center gap-2 rounded-lg border border-line-strong px-3 text-sm font-semibold hover:border-signal">
-                        <Download size={14} /> {t("report.download")}
-                      </button>
+                      <>
+                        <button onClick={() => downloadReport(row, snapshot, lang, t)} className="inline-flex h-9 items-center gap-2 rounded-lg border border-line-strong px-3 text-sm font-semibold hover:border-signal">
+                          <Download size={14} /> {t("report.download")}
+                        </button>
+                        <a href={exportUrl(id, "sarif", comparison > 0 ? comparison : undefined)} download className="inline-flex h-9 items-center gap-2 rounded-lg border border-line-strong px-3 text-sm font-semibold hover:border-signal" title={t("export.sarifHint")}>
+                          <FileCode size={14} /> SARIF
+                        </a>
+                        <a href={exportUrl(id, "cyclonedx")} download className="inline-flex h-9 items-center gap-2 rounded-lg border border-line-strong px-3 text-sm font-semibold hover:border-signal" title={t("export.cyclonedxHint")}>
+                          <FileCode size={14} /> CycloneDX
+                        </a>
+                      </>
                     )}
                     <button onClick={rescan} className="inline-flex h-9 items-center gap-2 rounded-lg bg-signal px-3 text-sm font-bold text-signal-ink">
                       <RotateCw size={14} /> {t("scan.rescan")}

@@ -145,6 +145,62 @@ test("an authenticated scan covers the protected route and keeps the secret out 
   await assert.rejects(exec(binary, ["scan", url, "--allow-private", "--only", "seed", "--header", "Host: other.test"]), /reserved/);
 });
 
+test("exports are valid SARIF and a CycloneDX inventory the dependency audit accepts", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "swot-export-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  fixture.listen(0, "127.0.0.1");
+  t.after(() => new Promise((close) => fixture.close(close)));
+  await once(fixture, "listening");
+  const url = `http://127.0.0.1:${fixture.address().port}/`;
+  const records = resolve("labs/advisories/fixture-osv.json");
+  const snapshot = join(directory, "scan.json");
+  const sarifPath = join(directory, "scan.sarif");
+  const bomPath = join(directory, "bom.json");
+  await exec(binary, ["scan", url, "--allow-private", "--only", "seed,http,headers,advisories", "--skip", "ports", "--advisories", records, "--out", snapshot, "--sarif", sarifPath, "--cyclonedx", bomPath], { timeout: 30000 });
+  const result = JSON.parse(await readFile(snapshot, "utf8"));
+  const sarif = JSON.parse(await readFile(sarifPath, "utf8"));
+  assert.equal(sarif.version, "2.1.0");
+  const run = sarif.runs[0];
+  assert.equal(run.results.length, result.findings.length);
+  const ruleIds = new Set(run.tool.driver.rules.map((rule) => rule.id));
+  assert.ok(run.results.every((item) => ruleIds.has(item.ruleId) && run.tool.driver.rules[item.ruleIndex].id === item.ruleId));
+  assert.ok(run.results.every((item) => item.locations[0].physicalLocation.artifactLocation.uri));
+  const advisory = run.results.find((item) => item.ruleId === "advisories.match");
+  assert.equal(advisory.level, "warning");
+  assert.equal(advisory.rank, 25);
+  assert.equal(advisory.properties.classification.cve, "CVE-0000-0001");
+  assert.ok(run.results.every((item) => item.baselineState === undefined));
+
+  const bom = JSON.parse(await readFile(bomPath, "utf8"));
+  assert.equal(bom.bomFormat, "CycloneDX");
+  assert.equal(bom.specVersion, "1.6");
+  const jquery = bom.components.find((component) => component.name === "jQuery");
+  assert.equal(jquery.purl, "pkg:npm/jquery@3.4.1");
+  assert.equal(bom.services[0].name, url.slice(0, -1));
+  assert.ok(bom.services[0].endpoints.includes(`${url}pages/baseline`));
+  assert.equal(bom.vulnerabilities.length, result.findings.length);
+  assert.ok(bom.vulnerabilities.every((item) => item.analysis.state === "in_triage"));
+  const audit = JSON.parse((await exec(binary, ["dependencies", bomPath, "--advisories", records, "--json"])).stdout);
+  assert.equal(audit.matches.length, 1);
+  assert.equal(audit.matches[0].package, "jquery");
+
+  const anonymous = join(directory, "anonymous.json");
+  await exec(binary, ["scan", url, "--allow-private", "--only", "seed,http,headers", "--skip", "ports", "--out", anonymous], { timeout: 30000 });
+  const baselinePath = join(directory, "baseline.sarif");
+  await exec(binary, ["export", "sarif", anonymous, "--baseline", snapshot, "--out", baselinePath]);
+  const withBaseline = JSON.parse(await readFile(baselinePath, "utf8"));
+  const states = withBaseline.runs[0].results.map((item) => item.baselineState);
+  assert.ok(states.every((state) => ["new", "unchanged", "absent"].includes(state)));
+  const notRechecked = withBaseline.runs[0].results.filter((item) => item.properties.recheck === "not_rechecked");
+  assert.equal(notRechecked.length, 2);
+  assert.ok(notRechecked.every((item) => item.ruleId === "advisories.match" && item.baselineState === "unchanged"));
+  const viaDiff = join(directory, "diff.sarif");
+  await exec(binary, ["diff", snapshot, anonymous, "--sarif", viaDiff]);
+  assert.deepEqual(JSON.parse(await readFile(viaDiff, "utf8")).runs[0].results.map((item) => item.baselineState).sort(), states.sort());
+  const printed = JSON.parse((await exec(binary, ["export", "cyclonedx", snapshot])).stdout);
+  assert.equal(printed.serialNumber, bom.serialNumber);
+});
+
 test("the advisories module correlates fingerprinted versions with local OSV records", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "swot-advisories-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

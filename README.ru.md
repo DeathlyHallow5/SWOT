@@ -44,6 +44,8 @@ docker compose up --build -d
 
 Скан также записывает принятые версии TLS, предпочтённый набор шифров и `security.txt` каждого HTTPS-сервиса, а у каждой находки есть стабильный идентификатор правила.
 
+Любой сохранённый скан выгружается как SARIF 2.1.0 (`--sarif`, `swot export sarif`) для сканирования кода на GitHub и в IDE и как CycloneDX 1.6 SBOM с VEX-анализом из вашего ручного разбора (`--cyclonedx`, `swot export cyclonedx`). `swot serve --webhook URL` сообщает о новых находках после каждого скана, передавая только идентификаторы и счётчики. См. [DEVELOPMENT.md](DEVELOPMENT.md#sarif-cyclonedx-and-the-webhook).
+
 Чтобы просканировать URL от имени вошедшего пользователя, передайте заголовки запроса через `--headers-file headers.txt` (по одному `Имя: значение` на строку) или `--header "Authorization: Bearer …"`, либо заполните поле **Заголовки аутентификации** в панели. Они отправляются только на origin этого URL; в снимках, базе и отчётах остаются только имена заголовков. См. [DEVELOPMENT.md](DEVELOPMENT.md#authenticated-scanning).
 
 Чтобы получать известные уязвимости обнаруженных версий технологий, передайте локальные записи OSV через `--advisories ./osv/` командам `swot scan` или `swot serve`. `swot advisories ./osv/` проверяет файлы и перечисляет покрытые продукты. Такие находки содержат идентификатор бюллетеня, CVE, CWE и CVSS и помечены как предварительные до подтверждения. Подробности в [DEVELOPMENT.md](DEVELOPMENT.md#advisory-correlation), план развития в [дорожной карте](docs/ROADMAP-VULN.ru.md).
