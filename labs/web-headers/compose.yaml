@@ -1,0 +1,12 @@
+services:
+  fixture:
+    image: node:24-bookworm-slim
+    user: node
+    command: ["node", "/fixture/server.mjs"]
+    ports:
+      - "127.0.0.1:${ADRENALINE_LAB_PORT:-18080}:8080"
+    volumes:
+      - ./server.mjs:/fixture/server.mjs:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

@@ -1,0 +1,52 @@
+[
+  {
+    "id": "ADRENALINE-FIXTURE-0001",
+    "aliases": ["CVE-0000-0001"],
+    "summary": "Synthetic fixture record: jQuery releases before 3.5.0 as published on npm",
+    "details": "Synthetic data for the Adrenaline lab. It does not describe a real vulnerability.",
+    "severity": [
+      { "type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N" }
+    ],
+    "database_specific": { "cwe_ids": ["CWE-79"], "severity": "MODERATE" },
+    "references": [{ "type": "WEB", "url": "https://example.test/advisories/ADRENALINE-FIXTURE-0001" }],
+    "affected": [
+      {
+        "package": { "ecosystem": "npm", "name": "jquery" },
+        "ranges": [{ "type": "SEMVER", "events": [{ "introduced": "0" }, { "fixed": "3.5.0" }] }]
+      }
+    ]
+  },
+  {
+    "id": "ADRENALINE-FIXTURE-0002",
+    "summary": "Synthetic fixture record in the private Adrenaline ecosystem: jQuery 3.4.1 by technology name",
+    "database_specific": { "severity": "LOW" },
+    "affected": [
+      {
+        "package": { "ecosystem": "Adrenaline", "name": "jQuery" },
+        "versions": ["3.4.1"]
+      }
+    ]
+  },
+  {
+    "id": "ADRENALINE-FIXTURE-0003",
+    "summary": "Withdrawn synthetic record that must never produce a finding",
+    "withdrawn": "2026-01-01T00:00:00Z",
+    "affected": [
+      {
+        "package": { "ecosystem": "npm", "name": "jquery" },
+        "versions": ["3.4.1"]
+      }
+    ]
+  },
+  {
+    "id": "ADRENALINE-FIXTURE-0004",
+    "summary": "Synthetic record for a technology the fixture does not serve",
+    "database_specific": { "severity": "HIGH" },
+    "affected": [
+      {
+        "package": { "ecosystem": "Adrenaline", "name": "nginx" },
+        "ranges": [{ "type": "ECOSYSTEM", "events": [{ "introduced": "1.0" }, { "fixed": "1.19" }] }]
+      }
+    ]
+  }
+]

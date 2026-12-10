@@ -36,14 +36,16 @@ function FindingList({ items }: { items: Finding[] }) {
   );
 }
 
-export function Changes({ id }: { id: number }) {
+export function Changes({ id, against }: { id: number; against?: number }) {
   const { t } = useI18n();
-  const d = useData(() => api.diff(id), [id]);
+  const d = useData(() => api.diff(id, against), [id, against]);
   if (d.error instanceof ApiError && d.error.status === 404) return <p className="rounded-xl border border-dashed border-line p-8 text-center text-ink-3">{t("changes.none")}</p>;
   if (d.error) return <ErrorNote error={d.error} />;
   if (!d.data) return null;
   const x = d.data.diff;
-  const empty = !x.new_assets.length && !x.gone_assets.length && !x.changed.length && !x.new_findings.length && !x.resolved_findings.length;
+  const persistent = x.persistent_findings ?? [];
+  const unverified = x.unverified_findings ?? [];
+  const empty = !x.incomplete && !x.new_assets.length && !x.gone_assets.length && !x.changed.length && !x.new_findings.length && !x.resolved_findings.length && !unverified.length && !persistent.length;
   const box = "rounded-xl border border-line bg-surface p-4";
   const h = "mb-3 flex items-baseline justify-between text-sm font-bold";
   return (
@@ -54,6 +56,7 @@ export function Changes({ id }: { id: number }) {
           #{d.data.against}
         </Link>
       </p>
+      {x.incomplete && <p className="rounded-lg border border-line p-3 text-sm text-ink-2">{t("changes.incomplete")}</p>}
       {empty && <p className="rounded-xl border border-dashed border-line p-8 text-center text-ink-3">{t("changes.same")}</p>}
       <div className="grid gap-4 lg:grid-cols-2">
         {x.new_findings.length > 0 && (
@@ -70,6 +73,22 @@ export function Changes({ id }: { id: number }) {
               {t("changes.resolved")} <span className="num text-ink-3">{x.resolved_findings.length}</span>
             </h3>
             <FindingList items={x.resolved_findings} />
+          </section>
+        )}
+        {persistent.length > 0 && (
+          <section className={box}>
+            <h3 className={h}>
+              {t("changes.persistent")} <span className="num text-ink-3">{persistent.length}</span>
+            </h3>
+            <FindingList items={persistent} />
+          </section>
+        )}
+        {unverified.length > 0 && (
+          <section className={box}>
+            <h3 className={h}>
+              {t("changes.unverified")} <span className="num text-ink-3">{unverified.length}</span>
+            </h3>
+            <FindingList items={unverified} />
           </section>
         )}
         {x.new_assets.length > 0 && (

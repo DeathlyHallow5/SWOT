@@ -1,36 +1,45 @@
 "use client";
 
-import { Download, RotateCw, Square, Trash2 } from "lucide-react";
+import { Download, FileCode, RotateCw, Square, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { api, eventsUrl, type ScanRow, type Severity, type Snapshot, type Stamped, sevRank } from "@/lib/api";
+import { api, eventsUrl, exportUrl, type ScanRow, type Severity, type Snapshot, type Stamped, type TriageStatus, sevRank } from "@/lib/api";
 import { downloadReport } from "@/lib/report";
 import { type Key, useFormat, useI18n } from "@/lib/i18n";
 import { apply, emptyState, fromSnapshot, type ScanState } from "@/lib/scan-state";
 import { useData } from "@/lib/use-data";
 import { Assets } from "@/components/Assets";
+import { AuthHeaders, authHeaders } from "@/components/NewScan";
+import { ScanAssessment } from "@/components/Assessment";
 import { Changes } from "@/components/Changes";
 import { ErrorNote } from "@/components/ErrorNote";
 import { Findings } from "@/components/Findings";
 import { Graph } from "@/components/Graph";
 import { sevBg, StatusPill } from "@/components/Severity";
 
-type Tab = "findings" | "graph" | "assets" | "changes" | "log";
+type Tab = "findings" | "graph" | "assets" | "changes" | "log" | "assessment";
 const TABS: Tab[] = ["findings", "graph", "assets", "changes", "log"];
 
 function ScanView() {
   const params = useSearchParams();
   const id = Number(params.get("id"));
+  const comparison = Number(params.get("against"));
+  const findingParam = params.get("finding");
+  const linkedFinding = findingParam !== null && /^\d+$/.test(findingParam) ? Number(findingParam) : undefined;
   const { lang, t } = useI18n();
   const f = useFormat();
   const router = useRouter();
   const [row, setRow] = useState<ScanRow | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [triage, setTriage] = useState<{ scan: number; statuses: Record<number, TriageStatus> }>();
   const [state, setState] = useState<ScanState>(emptyState);
   const [error, setError] = useState<Error | null>(null);
-  const [tab, setTab] = useState<Tab>("findings");
+  const [tab, setTab] = useState<Tab>(comparison > 0 ? "changes" : "findings");
+  const [selectedFinding, setSelectedFinding] = useState<number>();
+  const [assessmentOpened, setAssessmentOpened] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+  const [rescanAuth, setRescanAuth] = useState<string>();
   const buffer = useRef<Stamped[]>([]);
 
   // Finished scans load their snapshot; running ones follow the event stream.
@@ -41,10 +50,11 @@ function ScanView() {
     let closed = false;
     api
       .scan(id)
-      .then(({ scan, snapshot }) => {
+      .then(({ scan, snapshot, triage }) => {
         if (closed) return;
         setRow(scan);
         setSnapshot(snapshot);
+        setTriage({ scan: id, statuses: triage ?? {} });
         if (snapshot) {
           setState(fromSnapshot(snapshot));
           return;
@@ -85,10 +95,22 @@ function ScanView() {
   const doneMods = [...state.modules.values()].filter((m) => m.state !== "running").length;
   const total = state.progress.total || state.modules.size;
 
+  const wasAuthenticated = (row?.options.auth_headers?.length ?? 0) > 0;
   async function rescan() {
     if (!row) return;
-    const r = await api.start(row.options).catch((e: Error) => (setError(e), null));
-    if (r) router.push(`/scan/?id=${r.id}`);
+    // Header values are never stored, so an authenticated scan asks for them again first.
+    if (wasAuthenticated && rescanAuth === undefined) {
+      setRescanAuth("");
+      return;
+    }
+    const headers = authHeaders(rescanAuth ?? "");
+    const { auth_headers: _previous, ...options } = row.options;
+    const r = await api.start({ ...options, ...(headers.length ? { headers } : {}) }).catch((e: Error) => (setError(e), null));
+    if (r) {
+      setRescanAuth(undefined);
+      setTab("changes");
+      router.push(`/scan/?id=${r.id}&against=${row.id}`);
+    }
   }
   async function remove() {
     if (!row) return;
@@ -113,6 +135,7 @@ function ScanView() {
               {row && (
                 <p className="num mt-2 text-sm text-ink-2">
                   {f.date(row.started)} · {f.duration(row.started, row.finished)} · {row.options.rate ?? 20} req/s
+                  {wasAuthenticated && <span className="ml-2 rounded border border-line px-1.5 py-0.5 text-xs text-ink-3">{t("scan.authenticated")} · {row.options.auth_headers!.join(", ")}</span>}
                 </p>
               )}
             </div>
@@ -125,9 +148,17 @@ function ScanView() {
                 row && (
                   <>
                     {row.id === id && snapshot && (
-                      <button onClick={() => downloadReport(row, snapshot, lang, t)} className="inline-flex h-9 items-center gap-2 rounded-lg border border-line-strong px-3 text-sm font-semibold hover:border-signal">
-                        <Download size={14} /> {t("report.download")}
-                      </button>
+                      <>
+                        <button onClick={() => downloadReport(row, snapshot, lang, t)} className="inline-flex h-9 items-center gap-2 rounded-lg border border-line-strong px-3 text-sm font-semibold hover:border-signal">
+                          <Download size={14} /> {t("report.download")}
+                        </button>
+                        <a href={exportUrl(id, "sarif", comparison > 0 ? comparison : undefined)} download className="inline-flex h-9 items-center gap-2 rounded-lg border border-line-strong px-3 text-sm font-semibold hover:border-signal" title={t("export.sarifHint")}>
+                          <FileCode size={14} /> SARIF
+                        </a>
+                        <a href={exportUrl(id, "cyclonedx")} download className="inline-flex h-9 items-center gap-2 rounded-lg border border-line-strong px-3 text-sm font-semibold hover:border-signal" title={t("export.cyclonedxHint")}>
+                          <FileCode size={14} /> CycloneDX
+                        </a>
+                      </>
                     )}
                     <button onClick={rescan} className="inline-flex h-9 items-center gap-2 rounded-lg bg-signal px-3 text-sm font-bold text-signal-ink">
                       <RotateCw size={14} /> {t("scan.rescan")}
@@ -140,6 +171,27 @@ function ScanView() {
               )}
             </div>
           </div>
+
+          {rescanAuth !== undefined && row && (
+            <form
+              className="mt-5 max-w-2xl rounded-xl border border-line bg-surface p-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void rescan();
+              }}
+            >
+              <p className="text-sm text-ink-2">{t("scan.rescanAuth")}</p>
+              <AuthHeaders id="rescan-auth" value={rescanAuth} onChange={setRescanAuth} />
+              <div className="mt-3 flex gap-2">
+                <button type="submit" className="inline-flex h-9 items-center gap-2 rounded-lg bg-signal px-3 text-sm font-bold text-signal-ink">
+                  <RotateCw size={14} /> {t("scan.rescan")}
+                </button>
+                <button type="button" onClick={() => setRescanAuth(undefined)} className="inline-flex h-9 items-center rounded-lg border border-line-strong px-3 text-sm font-semibold text-ink-2">
+                  {t("scan.cancel")}
+                </button>
+              </div>
+            </form>
+          )}
 
           {running && total > 0 && (
             <div className="mt-5">
@@ -176,14 +228,18 @@ function ScanView() {
       <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
         <ErrorNote error={error} />
         <div role="tablist" className="mb-5 flex gap-1 overflow-x-auto border-b border-line">
-          {TABS.map((x) => {
+          {[...TABS, ...(snapshot && row?.id === id ? ["assessment" as const] : [])].map((x) => {
             const n = x === "findings" ? findings.length : x === "assets" ? state.assets.size : null;
             return (
               <button
                 key={x}
                 role="tab"
                 aria-selected={tab === x}
-                onClick={() => setTab(x)}
+                onClick={() => {
+                  setTab(x);
+                  setSelectedFinding(undefined);
+                  if (x === "assessment") setAssessmentOpened(true);
+                }}
                 className={`-mb-px whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-semibold ${tab === x ? "border-signal text-ink" : "border-transparent text-ink-3 hover:text-ink-2"}`}
               >
                 {t(`tab.${x}` as Key)} {n !== null && <span className="num text-ink-3">{n}</span>}
@@ -191,10 +247,18 @@ function ScanView() {
             );
           })}
         </div>
-        {tab === "findings" && <Findings findings={findings} assets={state.assets} />}
+        {tab === "findings" && <Findings key={`${id}-${snapshot ? "saved" : "live"}-${linkedFinding ?? ""}`} findings={findings} assets={state.assets} referencePrefix="F" initialFinding={selectedFinding ?? linkedFinding} scanId={snapshot && row?.id === id ? id : undefined} triage={triage?.scan === id ? triage.statuses : undefined} onTriage={(index, status) => setTriage((current) => current?.scan === id ? { scan: id, statuses: { ...current.statuses, [index]: status } } : current)} />}
+        {assessmentOpened && snapshot && row?.id === id && (
+          <div hidden={tab !== "assessment"}>
+            <ScanAssessment key={id} scan={row} snapshot={snapshot} showFinding={(index) => {
+              setSelectedFinding(index);
+              setTab("findings");
+            }} showChanges={() => setTab("changes")} />
+          </div>
+        )}
         {tab === "graph" && <Graph assets={state.assets} edges={state.edges} findings={findings} />}
         {tab === "assets" && <Assets assets={state.assets} />}
-        {tab === "changes" && (running ? <p className="text-ink-3">…</p> : <Changes id={id} />)}
+        {tab === "changes" && (running || row?.id !== id ? <p className="text-ink-3">…</p> : <Changes id={id} against={comparison > 0 && Number.isSafeInteger(comparison) ? comparison : undefined} />)}
         {tab === "log" && (
           <div className="space-y-4">
             <div className="flex flex-wrap gap-1.5">

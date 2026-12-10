@@ -8,8 +8,8 @@ const sans = Manrope({ variable: "--font-manrope", subsets: ["latin", "latin-ext
 const mono = JetBrains_Mono({ variable: "--font-jbm", subsets: ["latin", "latin-ext", "cyrillic"], display: "swap" });
 
 export const metadata: Metadata = {
-  title: "SWOT",
-  description: "Smart Website OSINT Tool: attack-surface reconnaissance for websites",
+  title: "Adrenaline",
+  description: "Adrenaline: attack-surface and vulnerability scanner for websites and APIs",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

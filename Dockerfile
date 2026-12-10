@@ -10,16 +10,16 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
 COPY --from=web /src/web/out/ web/out/
-RUN cargo build --locked --release -p swot
+RUN cargo build --locked --release -p adrenaline
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
-    && groupadd --system swot && useradd --system --gid swot swot \
-    && install -d -o swot -g swot /data \
+    && groupadd --system adrenaline && useradd --system --gid adrenaline adrenaline \
+    && install -d -o adrenaline -g adrenaline /data \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=build /src/target/release/swot /usr/local/bin/swot
-USER swot
+COPY --from=build /src/target/release/adrenaline /usr/local/bin/adrenaline
+USER adrenaline
 WORKDIR /data
 EXPOSE 8484
-ENTRYPOINT ["swot"]
-CMD ["serve", "--listen", "0.0.0.0:8484", "--db", "/data/swot.db"]
+ENTRYPOINT ["adrenaline"]
+CMD ["serve", "--listen", "0.0.0.0:8484", "--db", "/data/adrenaline.db"]

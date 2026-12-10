@@ -1,4 +1,4 @@
-// Types mirror crates/swot-core (model.rs, diff.rs) and the server's JSON.
+// Types mirror crates/adrenaline-core (model.rs, diff.rs) and the server's JSON.
 
 export type Severity = "info" | "low" | "medium" | "high" | "critical";
 export const SEVERITIES: Severity[] = ["critical", "high", "medium", "low", "info"];
@@ -22,6 +22,17 @@ export interface Edge {
   rel: string;
 }
 
+export type Confidence = "tentative" | "likely" | "confirmed";
+
+export interface Classification {
+  cve?: string;
+  cwe?: string;
+  cvss?: string;
+  source: string;
+  reference?: string;
+  url?: string;
+}
+
 export interface Finding {
   module: string;
   severity: Severity;
@@ -30,6 +41,78 @@ export interface Finding {
   asset?: string;
   evidence?: string;
   remediation?: string;
+  observation?: { rule: string; method: string; route: string; status: number };
+  classification?: Classification;
+  confidence?: Confidence;
+  rule?: string;
+}
+
+export interface RuleCheck {
+  rule: string;
+  result: "passed" | "finding" | "not_applicable" | "unknown";
+}
+
+export type TriageStatus = "open" | "reviewed" | "accepted_risk" | "false_positive";
+
+export const TRIAGE_STATUSES: TriageStatus[] = ["open", "reviewed", "accepted_risk", "false_positive"];
+
+export interface Triage {
+  status: TriageStatus;
+  note: string;
+  revision: number;
+  updated: string | null;
+}
+
+export interface FindingHistory {
+  id: string;
+  first_seen: string | null;
+  last_seen: string | null;
+  truncated: boolean;
+  points: {
+    scan: number;
+    at: string;
+    state: "found" | "still_present" | "not_rechecked" | "resolved" | "reappeared";
+    finding?: number;
+  }[];
+}
+
+export interface RouteCoverage {
+  method: string;
+  route: string;
+  declared: boolean;
+  state: "checked" | "unavailable" | "unobserved" | "observed" | "skipped";
+  status?: number;
+  reason?: string;
+  source?: string;
+  /** The response was obtained with the scan's credentials. */
+  authenticated?: boolean;
+  checks?: RuleCheck[];
+}
+
+export interface Assessment {
+  routes: RouteCoverage[];
+  findings: Finding[];
+}
+
+export interface DependencyAudit {
+  components: number;
+  skipped_components: number;
+  advisories: number;
+  skipped_ranges: number;
+  matches: {
+    ecosystem: "crates.io" | "npm";
+    package: string;
+    version: string;
+    advisory: string;
+    aliases: string[];
+    basis: "explicit_version" | "semver_range";
+  }[];
+}
+
+export interface AssessmentResponse {
+  assessment: Assessment;
+  ai_enabled: boolean;
+  notes: { reference: string; text: string }[];
 }
 
 export type Event =
@@ -55,9 +138,20 @@ export interface Counts {
 export interface ScanOptions {
   target: string;
   allow_private?: boolean;
+  allow_intrusive?: boolean;
   rate?: number;
   only?: string[];
   skip?: string[];
+  /** `Name: value` request headers for the target URL's origin. Sent on start, never returned. */
+  headers?: string[];
+  /** Names of the headers a stored scan authenticated with; the server fills it in. */
+  auth_headers?: string[];
+}
+
+/** How a snapshot authenticated: the origin and header names, never values. */
+export interface Authentication {
+  origin: string;
+  headers: string[];
 }
 
 export interface ScanRow {
@@ -75,6 +169,9 @@ export interface Snapshot {
   target: { kind: "domain" | "ip"; host: string; port?: number };
   started: string;
   finished: string;
+  completed?: boolean;
+  modules?: ModuleRecord[];
+  authentication?: Authentication;
   assets: Asset[];
   edges: Edge[];
   findings: Finding[];
@@ -87,20 +184,35 @@ export interface Change {
   after: unknown;
 }
 export interface Diff {
+  incomplete?: boolean;
   new_assets: Asset[];
   gone_assets: Asset[];
   changed: Change[];
   new_findings: Finding[];
   resolved_findings: Finding[];
+  unverified_findings?: Finding[];
+  persistent_findings?: Finding[];
+}
+
+export type Impact = "passive" | "safe" | "intrusive";
+
+export interface ModuleRecord {
+  name: string;
+  phase: ModuleInfo["phase"];
+  impact: Impact;
+  ok: boolean;
 }
 
 export interface ModuleInfo {
   name: string;
-  phase: "discover" | "resolve" | "ports" | "probe" | "analyze";
+  phase: "discover" | "resolve" | "ports" | "probe" | "analyze" | "correlate";
   description: string;
   active: boolean;
+  impact: Impact;
   needs_key: string | null;
   ready: boolean;
+  /** Advisory records loaded on the server; only on the advisories module. */
+  records?: number;
 }
 
 export interface TargetRow {
@@ -117,7 +229,10 @@ export interface KeyState {
 export interface Settings {
   keys: Record<string, KeyState>;
   allow_private: boolean;
+  allow_intrusive?: boolean;
   max_rate: number;
+  /** A webhook for new findings is configured on the server. */
+  webhook?: boolean;
 }
 
 export class ApiError extends Error {
@@ -129,7 +244,7 @@ export class ApiError extends Error {
   }
 }
 
-const TOKEN_KEY = "swot.token";
+const TOKEN_KEY = "adrenaline.token";
 
 export function getToken(): string | null {
   try {
@@ -165,14 +280,32 @@ export const api = {
   modules: () => call<ModuleInfo[]>("GET", "/modules"),
   targets: () => call<TargetRow[]>("GET", "/targets"),
   scans: (target?: string) => call<ScanRow[]>("GET", `/scans${target ? `?target=${encodeURIComponent(target)}` : ""}`),
-  scan: (id: number) => call<{ scan: ScanRow; snapshot: Snapshot | null }>("GET", `/scans/${id}`),
+  scan: (id: number) => call<{ scan: ScanRow; snapshot: Snapshot | null; triage?: Record<number, TriageStatus> }>("GET", `/scans/${id}`),
   start: (o: ScanOptions) => call<ScanRow>("POST", "/scans", o),
   cancel: (id: number) => call<void>("POST", `/scans/${id}/cancel`),
   remove: (id: number) => call<void>("DELETE", `/scans/${id}`),
   diff: (id: number, against?: number) => call<{ against: number; diff: Diff }>("GET", `/scans/${id}/diff${against ? `?against=${against}` : ""}`),
+  findingHistory: (id: number, index: number) => call<FindingHistory>("GET", `/scans/${id}/findings/${index}/history`),
+  findingTriage: (scan: number, index: number) => call<Triage>("GET", `/scans/${scan}/findings/${index}/triage`),
+  updateFindingTriage: (scan: number, index: number, value: Pick<Triage, "status" | "note" | "revision">) =>
+    call<Triage>("PUT", `/scans/${scan}/findings/${index}/triage`, value),
+  auditDependencies: (inventory: string, advisories: string) =>
+    call<DependencyAudit>("POST", "/dependencies/audit", { inventory, advisories }),
+  assessment: (id: number, input: { openapi?: unknown; observations?: unknown; ai?: boolean; language: string }) =>
+    call<AssessmentResponse>("POST", `/scans/${id}/assessment`, input),
   settings: () => call<Settings>("GET", "/settings"),
   saveKeys: (keys: Record<string, string | null>) => call<Settings>("PUT", "/settings", { keys }),
 };
+
+/** Download link for a saved scan as SARIF or CycloneDX; `against` adds SARIF baseline states. */
+export function exportUrl(id: number, format: "sarif" | "cyclonedx", against?: number): string {
+  const p = new URLSearchParams();
+  if (format === "sarif" && against) p.set("against", String(against));
+  const t = getToken();
+  if (t) p.set("token", t);
+  const q = p.toString();
+  return `/api/scans/${id}/export/${format}${q ? `?${q}` : ""}`;
+}
 
 export function eventsUrl(id: number, after = 0): string {
   const p = new URLSearchParams();

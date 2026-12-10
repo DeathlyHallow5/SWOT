@@ -1,7 +1,7 @@
 import type { NextConfig } from "next";
 
-// Production builds are a static export embedded into the `swot` binary. In development the API
-// is proxied to a local `swot serve`.
+// Production builds are a static export embedded into the `adrenaline` binary. In development the API
+// is proxied to a local `adrenaline serve`.
 const dev = process.env.NODE_ENV !== "production";
 
 const nextConfig: NextConfig = {
@@ -11,7 +11,7 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   experimental: { useTypeScriptCli: false, webpackBuildWorker: false },
   ...(dev
-    ? { rewrites: async () => [{ source: "/api/:path*", destination: `${process.env.SWOT_API ?? "http://127.0.0.1:8484"}/api/:path*` }] }
+    ? { rewrites: async () => [{ source: "/api/:path*", destination: `${process.env.ADRENALINE_API ?? "http://127.0.0.1:8484"}/api/:path*` }] }
     : {}),
 };
 

@@ -1,0 +1,158 @@
+# Technology names, as Adrenaline fingerprints and signatures report them, mapped to the packages that
+# track them in public OSV ecosystems. The `advisories` module reads a version such as `jQuery@3.4.1`
+# from the asset graph, looks the name up here and compares the version with the loaded records.
+#
+#   name       technology name (case-insensitive)
+#   packages   "ecosystem:package" in OSV terms; Maven packages are "group:artifact"
+#
+# Every technology is additionally looked up in the private ecosystem "Adrenaline" under its own name, so
+# operators can supply records for products that no public ecosystem tracks (nginx, WordPress…).
+# Pass extra files with `adrenaline scan --products` to extend or override this map.
+
+[[product]]
+name = "jQuery"
+packages = ["npm:jquery"]
+
+[[product]]
+name = "Bootstrap"
+packages = ["npm:bootstrap"]
+
+[[product]]
+name = "Angular"
+packages = ["npm:@angular/core"]
+
+[[product]]
+name = "React"
+packages = ["npm:react", "npm:react-dom"]
+
+[[product]]
+name = "Vue.js"
+packages = ["npm:vue"]
+
+[[product]]
+name = "Next.js"
+packages = ["npm:next"]
+
+[[product]]
+name = "Nuxt"
+packages = ["npm:nuxt"]
+
+[[product]]
+name = "Express"
+packages = ["npm:express"]
+
+[[product]]
+name = "Swagger UI"
+packages = ["npm:swagger-ui", "npm:swagger-ui-dist"]
+
+[[product]]
+name = "Laravel"
+packages = ["Packagist:laravel/framework"]
+
+[[product]]
+name = "Django"
+packages = ["PyPI:django"]
+
+[[product]]
+name = "gunicorn"
+packages = ["PyPI:gunicorn"]
+
+[[product]]
+name = "Drupal"
+packages = ["Packagist:drupal/core"]
+
+[[product]]
+name = "Joomla"
+packages = ["Packagist:joomla/joomla-cms"]
+
+[[product]]
+name = "Joomla administrator"
+packages = ["Packagist:joomla/joomla-cms"]
+
+[[product]]
+name = "phpMyAdmin"
+packages = ["Packagist:phpmyadmin/phpmyadmin"]
+
+[[product]]
+name = "Adminer"
+packages = ["Packagist:vrana/adminer"]
+
+[[product]]
+name = "Roundcube Webmail"
+packages = ["Packagist:roundcube/roundcubemail"]
+
+[[product]]
+name = "Grafana"
+packages = ["Go:github.com/grafana/grafana"]
+
+[[product]]
+name = "Portainer"
+packages = ["Go:github.com/portainer/portainer"]
+
+[[product]]
+name = "Kubernetes Dashboard"
+packages = ["Go:github.com/kubernetes/dashboard"]
+
+[[product]]
+name = "MinIO Console"
+packages = ["Go:github.com/minio/minio", "Go:github.com/minio/console"]
+
+[[product]]
+name = "Caddy"
+packages = ["Go:github.com/caddyserver/caddy/v2"]
+
+[[product]]
+name = "Jenkins"
+packages = ["Maven:org.jenkins-ci.main:jenkins-core"]
+
+[[product]]
+name = "Apache Tomcat Manager"
+packages = ["Maven:org.apache.tomcat:tomcat", "Maven:org.apache.tomcat.embed:tomcat-embed-core"]
+
+[[product]]
+name = "Keycloak admin console"
+packages = ["Maven:org.keycloak:keycloak-core", "Maven:org.keycloak:keycloak-services"]
+
+[[product]]
+name = "Apache Solr admin"
+packages = ["Maven:org.apache.solr:solr-core"]
+
+[[product]]
+name = "pgAdmin"
+packages = ["PyPI:pgadmin4"]
+
+[[product]]
+name = "lodash"
+packages = ["npm:lodash"]
+
+[[product]]
+name = "moment"
+packages = ["npm:moment"]
+
+[[product]]
+name = "axios"
+packages = ["npm:axios"]
+
+[[product]]
+name = "Handlebars"
+packages = ["npm:handlebars"]
+
+[[product]]
+name = "Underscore"
+packages = ["npm:underscore"]
+
+[[product]]
+name = "DOMPurify"
+packages = ["npm:dompurify"]
+
+[[product]]
+name = "Chart.js"
+packages = ["npm:chart.js"]
+
+[[product]]
+name = "Swiper"
+packages = ["npm:swiper"]
+
+[[product]]
+name = "AngularJS"
+packages = ["npm:angular"]
