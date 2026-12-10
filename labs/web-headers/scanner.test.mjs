@@ -22,7 +22,7 @@ test("SWOT crawls the fixture and does not resolve findings it could not recheck
   const first = join(directory, "first.json");
   const second = join(directory, "second.json");
 
-  await exec(binary, ["scan", url, "--allow-private", "--only", "seed,http,headers", "--skip", "ports", "--out", first], { timeout: 30000 });
+  await exec(binary, ["scan", url, "--allow-private", "--only", "seed,http,headers,wellknown", "--skip", "ports", "--out", first], { timeout: 30000 });
   const result = JSON.parse(await readFile(first, "utf8"));
   const routes = new Map(result.assets.filter((asset) => asset.kind === "url")
     .map((asset) => [asset.attrs.route, asset.attrs.coverage]));
@@ -30,6 +30,9 @@ test("SWOT crawls the fixture and does not resolve findings it could not recheck
   assert.equal(routes.get("/pages/header-sample"), "checked");
   assert.equal(routes.get("/api/baseline"), "checked");
   assert.equal(routes.get("/openapi.json"), "checked");
+  assert.deepEqual(result.modules.map((module) => [module.name, module.impact, module.ok]),
+    [["seed", "passive", true], ["http", "safe", true], ["headers", "passive", true], ["wellknown", "safe", true]]);
+  assert.equal(result.completed, true);
 
   const checksFor = (path) => Object.fromEntries(
     result.assets.find((asset) => asset.attrs?.route === path).attrs.rule_checks
@@ -38,9 +41,13 @@ test("SWOT crawls the fixture and does not resolve findings it could not recheck
   assert.equal(checksFor("/pages/baseline")["headers.csp.missing"], "passed");
   assert.equal(checksFor("/pages/header-sample")["headers.csp.missing"], "finding");
   assert.equal(checksFor("/api/baseline")["headers.csp.missing"], "not_applicable");
+  const wellknown = result.findings.filter((finding) => finding.module === "wellknown");
+  assert.deepEqual(wellknown.map((finding) => [finding.rule, finding.confidence]), [["wellknown.securitytxt.expires-missing", "likely"]]);
+  assert.deepEqual(result.assets.find((asset) => asset.kind === "url" && asset.key.endsWith("/.well-known/security.txt")).attrs.contacts, ["mailto:security@example.test"]);
+  assert.deepEqual(result.modules.filter((module) => module.name === "wellknown").map((module) => [module.impact, module.ok]), [["safe", true]]);
   const findings = result.findings.filter((finding) => finding.module === "headers");
   assert.deepEqual(findings.map((finding) => finding.observation.rule).sort(),
-    ["headers.csp.missing", "headers.framing.missing", "headers.nosniff.missing"]);
+    ["headers.csp.missing", "headers.framing.missing", "headers.nosniff.missing", "headers.permissions.missing"]);
   assert.ok(findings.every((finding) => finding.observation.route === "/pages/header-sample"));
 
   const gate = async (args, exitCode) => {
@@ -76,14 +83,61 @@ test("SWOT crawls the fixture and does not resolve findings it could not recheck
   const incompleteDiff = await gate(["diff", first, interrupted, "--fail-on", "critical", "--json"], 2);
   assert.equal(incompleteDiff.incomplete, true);
   assert.equal(incompleteDiff.resolved_findings.length, 0);
-  assert.equal(incompleteDiff.unverified_findings.length, 3);
+  assert.equal(incompleteDiff.unverified_findings.length, 5);
 
   await exec(binary, ["scan", url, "--allow-private", "--only", "seed,http", "--skip", "ports", "--out", second], { timeout: 30000 });
   const withoutChecks = JSON.parse(await readFile(second, "utf8"));
   assert.equal(withoutChecks.assets.find((asset) => asset.attrs?.route === "/pages/header-sample").attrs.coverage, "observed");
   const comparison = JSON.parse((await exec(binary, ["diff", first, second, "--json"])).stdout);
   assert.equal(comparison.resolved_findings.length, 0);
-  assert.equal(comparison.unverified_findings.length, 3);
+  assert.equal(comparison.unverified_findings.length, 5);
+});
+
+test("the advisories module correlates fingerprinted versions with local OSV records", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "swot-advisories-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  fixture.listen(0, "127.0.0.1");
+  t.after(() => new Promise((close) => fixture.close(close)));
+  await once(fixture, "listening");
+  const url = `http://127.0.0.1:${fixture.address().port}/`;
+  const records = resolve("labs/advisories/fixture-osv.json");
+
+  const summary = JSON.parse((await exec(binary, ["advisories", records, "--json"])).stdout);
+  assert.equal(summary.records, 4);
+  assert.equal(summary.withdrawn, 1);
+  assert.deepEqual(summary.ecosystems, ["SWOT", "npm"]);
+  assert.deepEqual(summary.covered_products, ["jquery"]);
+
+  const snapshot = join(directory, "scan.json");
+  await exec(binary, ["scan", url, "--allow-private", "--only", "seed,http,advisories", "--skip", "ports", "--advisories", records, "--out", snapshot], { timeout: 30000 });
+  const result = JSON.parse(await readFile(snapshot, "utf8"));
+  const jquery = result.assets.find((asset) => asset.kind === "technology" && asset.key === "jQuery@3.4.1");
+  assert.equal(jquery.attrs.advisories_checked, true);
+  assert.equal(jquery.attrs.advisories, 2);
+  const findings = result.findings.filter((finding) => finding.module === "advisories");
+  assert.deepEqual(findings.map((finding) => finding.classification.reference).sort(), ["SWOT-FIXTURE-0001", "SWOT-FIXTURE-0002"]);
+  assert.ok(findings.every((finding) => finding.confidence === "tentative" && finding.asset === "technology:jQuery@3.4.1"));
+  const mapped = findings.find((finding) => finding.classification.reference === "SWOT-FIXTURE-0001");
+  assert.equal(mapped.severity, "medium");
+  assert.equal(mapped.classification.cve, "CVE-0000-0001");
+  assert.equal(mapped.classification.cwe, "CWE-79");
+  assert.equal(mapped.classification.url, "https://example.test/advisories/SWOT-FIXTURE-0001");
+  assert.equal(mapped.remediation, "Upgrade jQuery to 3.5.0 or later.");
+  assert.ok(!JSON.stringify(result).includes("SWOT-FIXTURE-0003"));
+  assert.ok(!JSON.stringify(result).includes("SWOT-FIXTURE-0004"));
+
+  const unchecked = join(directory, "unchecked.json");
+  await exec(binary, ["scan", url, "--allow-private", "--only", "seed,http", "--skip", "ports", "--out", unchecked], { timeout: 30000 });
+  const withoutModule = JSON.parse((await exec(binary, ["diff", snapshot, unchecked, "--json"])).stdout);
+  assert.equal(withoutModule.resolved_findings.length, 0);
+  assert.equal(withoutModule.unverified_findings.filter((finding) => finding.module === "advisories").length, 2);
+
+  const empty = join(directory, "empty.json");
+  await writeFile(empty, "[]");
+  const rechecked = join(directory, "rechecked.json");
+  await exec(binary, ["scan", url, "--allow-private", "--only", "seed,http,advisories", "--skip", "ports", "--advisories", empty, "--out", rechecked], { timeout: 30000 });
+  const withEmptyCatalogue = JSON.parse((await exec(binary, ["diff", snapshot, rechecked, "--json"])).stdout);
+  assert.equal(withEmptyCatalogue.unverified_findings.filter((finding) => finding.module === "advisories").length, 2);
 });
 
 test("route coverage records unavailable responses and never follows a redirect to another origin", async (t) => {
@@ -117,6 +171,8 @@ test("route coverage records unavailable responses and never follows a redirect 
         "Content-Type": "text/html",
         "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
         "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Permissions-Policy": "camera=()",
       } : {"Content-Type": "text/html"}).end("Hidden by navigation");
     } else if (req.url === "/error") {
       res.writeHead(500, { "Content-Type": "text/plain" }).end('Traceback (most recent call last):\n  File "synthetic-private-marker.py"\nError: test');
@@ -150,7 +206,7 @@ test("route coverage records unavailable responses and never follows a redirect 
   assert.equal(routes.get("/hidden").route_source, "sitemap");
   assert.equal(routes.get("/hidden").coverage, "checked");
   const original = result.findings.filter((finding) => finding.observation?.route === "/hidden");
-  assert.equal(original.length, 3);
+  assert.equal(original.length, 5);
   assert.ok(result.findings.some((finding) => finding.observation?.rule === "http.error.python-traceback"));
   assert.ok(!JSON.stringify(result).includes("synthetic-private-marker.py"));
 
@@ -158,18 +214,18 @@ test("route coverage records unavailable responses and never follows a redirect 
   const scan = () => exec(binary, ["scan", target, "--allow-private", "--only", "seed,http,headers", "--skip", "ports", "--out", followup], { timeout: 30000 });
   const compare = async () => JSON.parse((await exec(binary, ["diff", snapshot, followup, "--json"])).stdout);
   await scan();
-  assert.equal((await compare()).persistent_findings.filter((f) => f.observation?.route === "/hidden").length, 3);
+  assert.equal((await compare()).persistent_findings.filter((f) => f.observation?.route === "/hidden").length, 5);
   hidden = "unavailable";
   await scan();
-  assert.equal((await compare()).unverified_findings.filter((f) => f.observation?.route === "/hidden").length, 3);
+  assert.equal((await compare()).unverified_findings.filter((f) => f.observation?.route === "/hidden").length, 5);
 
   hidden = "fixed";
   await scan();
-  assert.equal((await compare()).resolved_findings.filter((f) => f.observation?.route === "/hidden").length, 3);
+  assert.equal((await compare()).resolved_findings.filter((f) => f.observation?.route === "/hidden").length, 5);
 
   hidden = "affected";
   await scan();
-  assert.equal((await compare()).persistent_findings.filter((f) => f.observation?.route === "/hidden").length, 3);
+  assert.equal((await compare()).persistent_findings.filter((f) => f.observation?.route === "/hidden").length, 5);
 
   assert.equal(otherRequests, 0);
   assert.ok(!visited.has("/three"));

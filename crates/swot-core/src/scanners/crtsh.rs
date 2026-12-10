@@ -1,7 +1,7 @@
 //! Certificate transparency through crt.sh: every name ever put in a public certificate.
 
 use super::{add_host, net};
-use crate::module::{Ctx, Module, ModuleInfo, Phase};
+use crate::module::{Ctx, Impact, Module, ModuleInfo, Phase};
 use crate::scope::TargetKind;
 use std::collections::BTreeSet;
 
@@ -36,7 +36,7 @@ impl Module for CrtSh {
             phase: Phase::Discover,
             description: "Subdomains from certificate transparency logs (crt.sh)",
             needs_key: None,
-            active: false,
+            impact: Impact::Passive,
         }
     }
 

@@ -2,7 +2,7 @@
 //! changed (status, title, versions, banners, certificates) and which findings are new or resolved.
 
 use crate::model::{Asset, Edge, Finding, Severity};
-use crate::module::Graph;
+use crate::module::{Graph, ModuleRecord};
 use crate::scope::Target;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,6 +21,10 @@ pub struct Snapshot {
     pub finished: OffsetDateTime,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed: Option<bool>,
+    /// Modules that ran, with their impact level and outcome. Empty in snapshots from before it
+    /// was recorded, which then fall back to per-module recheck rules.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modules: Vec<ModuleRecord>,
     pub assets: Vec<Asset>,
     pub edges: Vec<Edge>,
     pub findings: Vec<Finding>,
@@ -47,10 +51,20 @@ impl Snapshot {
             started,
             finished,
             completed: None,
+            modules: Vec::new(),
             assets: g.assets.values().cloned().collect(),
             edges,
             findings,
         }
+    }
+
+    /// Whether `module` finished successfully in this snapshot. `None` when the snapshot predates
+    /// module records.
+    pub fn module_ran(&self, module: &str) -> Option<bool> {
+        if self.modules.is_empty() {
+            return None;
+        }
+        Some(self.modules.iter().any(|m| m.name == module && m.ok))
     }
 }
 
@@ -104,33 +118,14 @@ impl Diff {
 }
 
 pub(crate) fn finding_key(f: &Finding) -> (String, String, String, String) {
-    let rule = f
-        .observation
-        .as_ref()
-        .map(|o| o.rule.as_str())
-        .or_else(|| {
-            (f.module == "headers").then(|| crate::scanners::headers::rule_for_title(&f.title))
-        })
-        .unwrap_or("legacy");
-    let discriminator = match rule {
-        "headers.cookie.attributes" => f
-            .title
-            .split_once(" without ")
-            .map_or(f.title.as_str(), |(name, _)| name),
-        "headers.version.disclosed" | "headers.configuration" | "legacy" => f.title.as_str(),
-        _ => "",
-    };
+    let rule = crate::rules::rule_of(f);
+    let discriminator = crate::rules::discriminator(f, &rule);
     let location = f.asset.clone().unwrap_or_else(|| {
         f.observation
             .as_ref()
             .map_or_else(String::new, |o| format!("{} {}", o.method, o.route))
     });
-    (
-        f.module.clone(),
-        rule.into(),
-        location,
-        discriminator.into(),
-    )
+    (f.module.clone(), rule, location, discriminator)
 }
 
 pub fn diff(old: &Snapshot, new: &Snapshot) -> Diff {
@@ -184,11 +179,13 @@ pub fn diff(old: &Snapshot, new: &Snapshot) -> Diff {
         .iter()
         .filter(|f| !nk.contains(&finding_key(f)))
     {
-        let checked = if finding.module == "headers" {
-            header_rechecked(finding, |id| n.get(id).copied())
-        } else {
-            finding.observation.is_none()
-        };
+        // A module that did not run, or failed, cannot have resolved anything.
+        let checked = new.module_ran(&finding.module) != Some(false)
+            && match finding.module.as_str() {
+                "headers" => header_rechecked(finding, |id| n.get(id).copied()),
+                "advisories" => advisories_rechecked(n.values().copied()),
+                _ => finding.observation.is_none(),
+            };
         if checked && !incomplete {
             d.resolved_findings.push(finding.clone());
         } else {
@@ -196,6 +193,19 @@ pub fn diff(old: &Snapshot, new: &Snapshot) -> Diff {
         }
     }
     d
+}
+
+/// An advisory finding can only be resolved by a scan in which the advisories module evaluated
+/// the technology inventory: some technology asset carries its marker.
+pub(crate) fn advisories_rechecked<'a>(assets: impl IntoIterator<Item = &'a Asset>) -> bool {
+    assets.into_iter().any(|asset| {
+        asset.kind == crate::model::AssetKind::Technology
+            && asset
+                .attrs
+                .get("advisories_checked")
+                .and_then(|v| v.as_bool())
+                == Some(true)
+    })
 }
 
 pub(crate) fn header_rechecked<'a>(
@@ -265,6 +275,7 @@ mod tests {
             started: now,
             finished: now,
             completed: None,
+            modules: vec![],
             assets,
             edges: vec![],
             findings,
@@ -343,5 +354,48 @@ mod tests {
         );
         let back: Snapshot = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.assets, s.assets);
+    }
+
+    #[test]
+    fn findings_of_modules_that_did_not_run_are_not_resolved() {
+        use crate::module::{Impact, ModuleRecord, Phase};
+        let record = |name: &str, ok: bool| ModuleRecord {
+            name: name.into(),
+            phase: Phase::Analyze,
+            impact: Impact::Safe,
+            ok,
+        };
+        let old = snap(
+            vec![],
+            vec![Finding::new(
+                "exposures",
+                Severity::High,
+                "Git repository exposed",
+            )],
+        );
+        let mut new = snap(vec![], vec![]);
+        new.completed = Some(true);
+        assert_eq!(
+            diff(&old, &new).resolved_findings.len(),
+            1,
+            "legacy snapshots keep the old rule"
+        );
+        new.modules = vec![record("http", true)];
+        let d = diff(&old, &new);
+        assert_eq!(
+            (d.resolved_findings.len(), d.unverified_findings.len()),
+            (0, 1)
+        );
+        new.modules = vec![record("exposures", false)];
+        assert_eq!(
+            diff(&old, &new).unverified_findings.len(),
+            1,
+            "a failed module resolves nothing"
+        );
+        new.modules = vec![record("exposures", true)];
+        assert_eq!(diff(&old, &new).resolved_findings.len(), 1);
+        assert_eq!(new.module_ran("exposures"), Some(true));
+        assert_eq!(new.module_ran("ports"), Some(false));
+        assert_eq!(old.module_ran("ports"), None);
     }
 }

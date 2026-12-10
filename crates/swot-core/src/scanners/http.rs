@@ -1,8 +1,8 @@
 //! HTTP(S) probe: status, title, headers, redirects, technologies, TLS certificate and CORS.
 
 use super::{add_host, each, fingerprint, hosts_with_ips, net};
-use crate::model::{Asset, AssetKind, Finding, Severity, asset_id};
-use crate::module::{Ctx, Module, ModuleInfo, Phase};
+use crate::model::{Asset, AssetKind, Confidence, Finding, Severity, asset_id};
+use crate::module::{Ctx, Impact, Module, ModuleInfo, Phase};
 use crate::scope::TargetKind;
 use regex::Regex;
 use sha2::{Digest, Sha256};
@@ -17,6 +17,22 @@ pub const PROBE_ORIGIN: &str = "https://swot-cors-check.example";
 
 static TITLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap());
+static MIXED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)<(?:script|img|iframe|link|audio|video|source|embed|object)\b[^>]*?\s(?:src|href)\s*=\s*["']?(http://[^"'\s>]+)"#,
+    )
+    .unwrap()
+});
+
+/// Plain-HTTP resources an HTML page loads actively (scripts, frames, styles, media), at most 20.
+pub fn mixed_content(body: &str) -> Vec<String> {
+    MIXED
+        .captures_iter(body)
+        .filter_map(|c| c.get(1))
+        .map(|m| m.as_str().chars().take(120).collect())
+        .take(20)
+        .collect()
+}
 
 pub fn title(body: &str) -> Option<String> {
     let t = TITLE.captures(body)?.get(1)?.as_str();
@@ -112,7 +128,7 @@ impl Module for Http {
             phase: Phase::Probe,
             description: "Web apps on HTTP/HTTPS: status, title, headers, technologies, TLS certificate, CORS",
             needs_key: None,
-            active: true,
+            impact: Impact::Safe,
         }
     }
 
@@ -203,7 +219,8 @@ async fn probe_host(ctx: &Ctx, host: &str, ip: IpAddr) {
                 .detail(format!(
                     "http://{url_host}/ answers with content instead of redirecting."
                 ))
-                .fix("Redirect every plain-HTTP request to HTTPS and enable HSTS."),
+                .fix("Redirect every plain-HTTP request to HTTPS and enable HSTS.")
+                .rule("http.redirect.missing"),
             );
         }
     }
@@ -243,6 +260,23 @@ async fn probe_origin(
     }
     let app_id = ctx.asset(app)?;
     ctx.edge(host_id, &app_id, "serves");
+    if origin.starts_with("https://") {
+        let refs = mixed_content(&p.body);
+        if !refs.is_empty() {
+            ctx.finding(
+                Finding::new("http", Severity::Low, "Mixed content on an HTTPS page")
+                    .on(app_id.clone())
+                    .detail(format!(
+                        "{} active resource reference(s) use plain HTTP; browsers block or downgrade them.",
+                        refs.len()
+                    ))
+                    .evidence(refs.iter().take(3).cloned().collect::<Vec<_>>().join("\n"))
+                    .fix("Load scripts, styles, frames and media over HTTPS.")
+                    .rule("http.mixed-content")
+                    .confidence(Confidence::Likely),
+            );
+        }
+    }
     for t in &techs {
         let key = t.key();
         let label = t
@@ -304,7 +338,8 @@ async fn cors(ctx: &Ctx, client: &reqwest::Client, origin: &str, app_id: &str) {
             .on(app_id.to_string())
             .detail("Another site can read responses from this origin in the visitor's browser.")
             .evidence(format!("Origin: {PROBE_ORIGIN}\n→ Access-Control-Allow-Origin: {}\n→ Access-Control-Allow-Credentials: {creds}", acao.unwrap_or("")))
-            .fix("Allow only a fixed list of trusted origins."),
+            .fix("Allow only a fixed list of trusted origins.")
+            .rule(crate::rules::legacy_rule("http", title)),
     );
 }
 
@@ -365,7 +400,8 @@ fn certificate(ctx: &Ctx, host: &str, app_id: &str, der: &[u8]) {
                 .on(app_id.to_string())
                 .detail(detail)
                 .evidence(format!("certificate {fp}"))
-                .fix(fix),
+                .fix(fix)
+                .rule(crate::rules::legacy_rule("http", title)),
         );
     };
     if not_after < now {
@@ -413,6 +449,24 @@ mod tests {
             Some("Admin Panel")
         );
         assert_eq!(title("<title></title>"), None);
+    }
+
+    #[test]
+    fn mixed_content_counts_active_plain_http_resources() {
+        let body = r#"<script src="http://cdn.example.test/a.js"></script>
+          <img src='http://img.example.test/x.png'>
+          <link rel="stylesheet" href=http://x.test/s.css>
+          <a href="http://other.test/">link, not mixed content</a>
+          <script src="https://ok.test/b.js"></script>"#;
+        assert_eq!(
+            mixed_content(body),
+            [
+                "http://cdn.example.test/a.js",
+                "http://img.example.test/x.png",
+                "http://x.test/s.css"
+            ]
+        );
+        assert!(mixed_content("<p>nothing</p>").is_empty());
     }
 
     #[test]

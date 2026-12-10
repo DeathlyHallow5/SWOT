@@ -2,7 +2,8 @@
 //!
 //! A scan runs in [`Phase`]s. Modules of one phase run in parallel and see everything earlier
 //! phases found through the [`Ctx`]: discovery finds names, resolution turns them into IPs, probing
-//! finds ports and web apps, analysis looks at what was found. Every report goes through the scope
+//! finds ports and web apps, analysis looks at what was found, correlation compares the finished
+//! inventory with local advisory records. Every report goes through the scope
 //! guard and is de-duplicated before it reaches the graph and the event stream.
 
 use crate::model::{Asset, AssetKind, Edge, Event, Finding};
@@ -29,16 +30,34 @@ pub enum Phase {
     Probe,
     /// Look at what was collected: fingerprints, signatures, misconfigurations.
     Analyze,
+    /// Compare the finished inventory with local knowledge: advisory records.
+    Correlate,
 }
 
 impl Phase {
-    pub const ALL: [Phase; 5] = [
+    pub const ALL: [Phase; 6] = [
         Phase::Discover,
         Phase::Resolve,
         Phase::Ports,
         Phase::Probe,
         Phase::Analyze,
+        Phase::Correlate,
     ];
+}
+
+/// What a module does to the target. Decides whether it runs without the operator's explicit
+/// consent and lets a comparison tell "not found" from "not checked".
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Impact {
+    /// Reads third-party sources or the scan's own graph; no traffic to the target.
+    Passive,
+    /// Ordinary client traffic: TCP connects, GET requests to known paths, DNS lookups.
+    Safe,
+    /// Requests that could change state or trip defences; runs only with `allow_intrusive`.
+    Intrusive,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -48,8 +67,24 @@ pub struct ModuleInfo {
     pub description: &'static str,
     /// Name of the API key the module needs (`shodan`, `censys`…); `None` for native modules.
     pub needs_key: Option<&'static str>,
+    pub impact: Impact,
+}
+
+impl ModuleInfo {
     /// Sends traffic to the target (as opposed to reading third-party sources only).
-    pub active: bool,
+    pub fn active(&self) -> bool {
+        self.impact != Impact::Passive
+    }
+}
+
+/// One module's run as recorded in a snapshot, so a later comparison knows what was checked.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ModuleRecord {
+    pub name: String,
+    pub phase: Phase,
+    pub impact: Impact,
+    /// The module finished without an error. A failed or cancelled module cannot resolve findings.
+    pub ok: bool,
 }
 
 #[async_trait]

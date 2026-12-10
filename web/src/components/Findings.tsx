@@ -90,17 +90,25 @@ export function Findings({ findings, assets, referencePrefix, initialFinding, sc
             </button>
             {open === i && (
               <div className="space-y-3 border-t border-line bg-surface-2 px-4 py-4 text-sm sm:pl-[124px]">
-                {f.observation && (
+                {(f.observation || f.confidence || f.rule) && (
                   <dl className="grid gap-2 sm:grid-cols-2">
-                    <div><dt className="text-xs text-ink-3">{t("finding.observation")}</dt><dd className="num break-all">{f.observation.method} {f.observation.route} · HTTP {f.observation.status}</dd></div>
-                    <div><dt className="text-xs text-ink-3">{t("finding.confidence")}</dt><dd>{t("finding.observed")}</dd></div>
-                    <div><dt className="text-xs text-ink-3">{t("findings.module")}</dt><dd className="num">{f.module} · {f.observation.rule}</dd></div>
+                    {f.observation && <div><dt className="text-xs text-ink-3">{t("finding.observation")}</dt><dd className="num break-all">{f.observation.method} {f.observation.route} · HTTP {f.observation.status}</dd></div>}
+                    <div><dt className="text-xs text-ink-3">{t("finding.confidence")}</dt><dd>{f.confidence ? t(`finding.confidence.${f.confidence}`) : t("finding.observed")}</dd></div>
+                    {(f.observation || f.rule) && <div><dt className="text-xs text-ink-3">{t("findings.module")}</dt><dd className="num">{f.module} · {f.observation?.rule ?? f.rule}</dd></div>}
                   </dl>
                 )}
                 {f.classification && (
                   <div>
                     <div className="text-xs text-ink-3">{t("finding.classification")}</div>
-                    <div>{[f.classification.cve, f.classification.cwe, f.classification.cvss, f.classification.source].filter(Boolean).join(" · ")}</div>
+                    <div className="num break-all">
+                      {[f.classification.reference, f.classification.cve, f.classification.cwe, f.classification.cvss, f.classification.source].filter(Boolean).join(" · ")}
+                      {f.classification.url && (
+                        <>
+                          {" · "}
+                          <a href={f.classification.url} target="_blank" rel="noopener noreferrer" className="underline">{t("finding.source")}</a>
+                        </>
+                      )}
+                    </div>
                   </div>
                 )}
                 {detail && <p className="text-ink-2">{detail}</p>}

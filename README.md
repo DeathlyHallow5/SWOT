@@ -42,6 +42,10 @@ The dashboard offers live events, an asset graph, findings with evidence, scan h
 
 Replace `example.test` with an authorized target. Private addresses are blocked by default. For an isolated fixture, use `--allow-private --skip ports` and specify the fixture's HTTP URL including its port.
 
+Scans also record accepted TLS versions, the preferred cipher suite and `security.txt` of every HTTPS service, and every finding carries a stable rule identifier.
+
+To report known vulnerabilities of detected technology versions, pass local OSV records with `--advisories ./osv/` to `swot scan` or `swot serve`. `swot advisories ./osv/` checks the files and lists the products they cover. These findings carry the advisory id, CVE, CWE and CVSS and are marked as tentative until verified. See [DEVELOPMENT.md](DEVELOPMENT.md#advisory-correlation).
+
 ## Build from source
 
 Use Node.js 24 and current stable Rust. Build the dashboard before compiling the binary.

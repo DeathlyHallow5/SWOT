@@ -80,17 +80,37 @@ enum Cmd {
         /// Allow scans of private and reserved addresses (your own lab only).
         #[arg(long)]
         allow_private: bool,
+        /// Let scans request modules of intrusive impact.
+        #[arg(long)]
+        allow_intrusive: bool,
         /// Highest requests-per-second a scan may ask for.
         #[arg(long, default_value_t = 100)]
         max_rate: u32,
         /// Bearer token required for every API call.
         #[arg(long, env = "SWOT_TOKEN")]
         token: Option<String>,
+        /// OSV JSON files or directories of them, used by the advisories module of every scan.
+        #[arg(long)]
+        advisories: Vec<PathBuf>,
+        /// Extra product maps (TOML) linking technology names to advisory packages.
+        #[arg(long)]
+        products: Vec<PathBuf>,
     },
     /// List available modules.
     Modules,
     /// Check a signature file and list its signatures (the built-in catalogue without a file).
     Signatures { file: Option<PathBuf> },
+    /// Check OSV advisory files and report which fingerprinted products they cover.
+    Advisories {
+        /// OSV JSON files or directories of them.
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// Extra product maps (TOML), added to the built-in one.
+        #[arg(long)]
+        products: Vec<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Args)]
@@ -99,6 +119,9 @@ struct ScanArgs {
     /// Allow private and reserved addresses (your own lab only).
     #[arg(long)]
     allow_private: bool,
+    /// Run modules of intrusive impact as well. Their names are printed before the scan starts.
+    #[arg(long)]
+    allow_intrusive: bool,
     /// Requests per second across the whole scan.
     #[arg(long, default_value_t = 20)]
     rate: u32,
@@ -111,6 +134,12 @@ struct ScanArgs {
     /// Extra signature files (TOML), added to the built-in catalogue.
     #[arg(long = "signatures")]
     signature_files: Vec<PathBuf>,
+    /// OSV JSON files or directories of them for the advisories module.
+    #[arg(long)]
+    advisories: Vec<PathBuf>,
+    /// Extra product maps (TOML) linking technology names to advisory packages.
+    #[arg(long)]
+    products: Vec<PathBuf>,
     /// Save the result as a snapshot for `swot diff`.
     #[arg(long, short)]
     out: Option<PathBuf>,
@@ -151,11 +180,11 @@ async fn main() -> Result<()> {
             for m in modules::all() {
                 let i = m.info();
                 println!(
-                    "{:<11} {:<9} {}{}",
+                    "{:<11} {:<9} {:<9} {}",
                     i.name,
                     format!("{:?}", i.phase).to_lowercase(),
-                    i.description,
-                    if i.active { "" } else { " (passive)" }
+                    format!("{:?}", i.impact).to_lowercase(),
+                    i.description
                 );
             }
             Ok(())
@@ -176,6 +205,63 @@ async fn main() -> Result<()> {
                 );
             }
             eprintln!("{} signatures", sigs.len());
+            Ok(())
+        }
+        Cmd::Advisories {
+            paths,
+            products,
+            json,
+        } => {
+            let knowledge = runner::Knowledge::load(&paths, &products)?;
+            let catalogue = &knowledge.advisories;
+            let mut covered: Vec<&str> = knowledge
+                .products
+                .names()
+                .filter(|name| {
+                    knowledge
+                        .products
+                        .lookup(name)
+                        .iter()
+                        .any(|(ecosystem, package)| catalogue.has_package(ecosystem, package))
+                })
+                .collect();
+            covered.sort_unstable();
+            let ecosystems: Vec<&str> = catalogue.ecosystems().into_iter().collect();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "records": catalogue.len(),
+                        "withdrawn": catalogue.withdrawn(),
+                        "packages": catalogue.packages(),
+                        "ecosystems": ecosystems,
+                        "products": knowledge.products.len(),
+                        "covered_products": covered,
+                    }))?
+                );
+            } else {
+                println!(
+                    "{} records · {} withdrawn · {} affected packages · ecosystems: {}",
+                    catalogue.len(),
+                    catalogue.withdrawn(),
+                    catalogue.packages(),
+                    if ecosystems.is_empty() {
+                        "none".to_string()
+                    } else {
+                        ecosystems.join(", ")
+                    }
+                );
+                println!(
+                    "{} of {} mapped products have records{}",
+                    covered.len(),
+                    knowledge.products.len(),
+                    if covered.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {}", covered.join(", "))
+                    }
+                );
+            }
             Ok(())
         }
         Cmd::Scan(a) => scan(a).await,
@@ -276,9 +362,24 @@ async fn main() -> Result<()> {
             listen,
             db,
             allow_private,
+            allow_intrusive,
             max_rate,
             token,
-        } => serve(listen, db, allow_private, max_rate, token).await,
+            advisories,
+            products,
+        } => {
+            let knowledge = runner::Knowledge::load(&advisories, &products)?;
+            serve(
+                listen,
+                db,
+                allow_private,
+                allow_intrusive,
+                max_rate,
+                token,
+                knowledge,
+            )
+            .await
+        }
         Cmd::Diff {
             old,
             new,
@@ -305,20 +406,11 @@ async fn main() -> Result<()> {
 }
 
 fn dependency_file(path: &std::path::Path) -> Result<String> {
-    read_bounded(path, swot_core::dependencies::MAX_INPUT)
+    runner::read_bounded(path, swot_core::dependencies::MAX_INPUT)
 }
 
 fn read_bounded(path: &std::path::Path, limit: usize) -> Result<String> {
-    use std::io::Read;
-    let file = std::fs::File::open(path).with_context(|| path.display().to_string())?;
-    let mut buffer = String::new();
-    file.take((limit + 1) as u64).read_to_string(&mut buffer)?;
-    anyhow::ensure!(
-        buffer.len() <= limit,
-        "{} exceeds the input limit of {limit} bytes",
-        path.display()
-    );
-    Ok(buffer)
+    runner::read_bounded(path, limit)
 }
 
 fn load(p: &PathBuf) -> Result<Snapshot> {
@@ -328,7 +420,23 @@ fn load(p: &PathBuf) -> Result<Snapshot> {
 
 async fn scan(a: ScanArgs) -> Result<()> {
     let target = Target::parse(&a.target, a.allow_private)?;
-    let modules = runner::modules(&a.only, &a.skip, &a.signature_files)?;
+    let knowledge = runner::Knowledge::load(&a.advisories, &a.products)?;
+    let modules = runner::modules(
+        &a.only,
+        &a.skip,
+        &a.signature_files,
+        &knowledge,
+        a.allow_intrusive,
+    )?;
+    let intrusive: Vec<&str> = modules
+        .iter()
+        .map(|m| m.info())
+        .filter(|i| i.impact == swot_core::module::Impact::Intrusive)
+        .map(|i| i.name)
+        .collect();
+    if !intrusive.is_empty() {
+        eprintln!("intrusive modules enabled: {}", intrusive.join(", "));
+    }
     let cancel = CancellationToken::new();
     let c = cancel.clone();
     tokio::spawn(async move {
@@ -374,25 +482,30 @@ async fn serve(
     listen: SocketAddr,
     db: PathBuf,
     allow_private: bool,
+    allow_intrusive: bool,
     max_rate: u32,
     token: Option<String>,
+    knowledge: runner::Knowledge,
 ) -> Result<()> {
     let token = token.filter(|t| !t.is_empty());
     anyhow::ensure!(
         listen.ip().is_loopback() || token.is_some(),
         "listening on {listen} needs --token (or SWOT_TOKEN)"
     );
+    let records = knowledge.advisories.len();
     let app = server::app(
         db::Db::open(&db).with_context(|| db.display().to_string())?,
         server::Config {
             allow_private,
+            allow_intrusive,
             max_rate,
             token,
+            knowledge,
         },
     );
     let listener = tokio::net::TcpListener::bind(listen).await?;
     eprintln!(
-        "SWOT {} listening on http://{listen}",
+        "SWOT {} listening on http://{listen} · {records} advisory records loaded",
         env!("CARGO_PKG_VERSION")
     );
     axum::serve(listener, server::router(app))

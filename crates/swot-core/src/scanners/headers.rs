@@ -1,7 +1,7 @@
 //! Security headers and cookie flags of every web app the probe found. No traffic of its own.
 
 use crate::model::{AssetKind, Finding, Observation, Severity};
-use crate::module::{Ctx, Module, ModuleInfo, Phase};
+use crate::module::{Ctx, Impact, Module, ModuleInfo, Phase};
 use std::collections::BTreeMap;
 
 pub struct Headers;
@@ -58,6 +58,22 @@ pub fn issues(
             "Send X-Content-Type-Options: nosniff.",
         ));
     }
+    if html && !h.contains_key("referrer-policy") {
+        out.push((
+            Severity::Info,
+            "Missing Referrer-Policy".into(),
+            "Browsers apply their default policy; full URLs may reach other sites.".into(),
+            "Send Referrer-Policy: strict-origin-when-cross-origin or stricter.",
+        ));
+    }
+    if html && !h.contains_key("permissions-policy") {
+        out.push((
+            Severity::Info,
+            "Missing Permissions-Policy".into(),
+            "Embedded content may use powerful browser features by default.".into(),
+            "Send a Permissions-Policy that disables features the site does not use.",
+        ));
+    }
     for name in [
         "server",
         "x-powered-by",
@@ -112,6 +128,8 @@ pub(super) fn route_headers(headers: &BTreeMap<String, String>) -> BTreeMap<Stri
         "content-security-policy",
         "x-frame-options",
         "x-content-type-options",
+        "referrer-policy",
+        "permissions-policy",
         "set-cookie",
     ];
     headers
@@ -164,6 +182,8 @@ pub(crate) fn route_checks(
         ("headers.csp.missing", html),
         ("headers.framing.missing", html),
         ("headers.nosniff.missing", Some(true)),
+        ("headers.referrer.missing", html),
+        ("headers.permissions.missing", html),
         ("headers.cookie.attributes", Some(cookies)),
     ]
     .into_iter()
@@ -191,6 +211,8 @@ pub(crate) fn rule_for_title(title: &str) -> &'static str {
         "Missing Content-Security-Policy" => "headers.csp.missing",
         "Page can be framed (clickjacking)" => "headers.framing.missing",
         "Missing X-Content-Type-Options" => "headers.nosniff.missing",
+        "Missing Referrer-Policy" => "headers.referrer.missing",
+        "Missing Permissions-Policy" => "headers.permissions.missing",
         title if title.starts_with("Version disclosed in ") => "headers.version.disclosed",
         title if title.starts_with("Cookie ") => "headers.cookie.attributes",
         _ => "headers.configuration",
@@ -227,7 +249,7 @@ impl Module for Headers {
             phase: Phase::Analyze,
             description: "Security headers and cookie flags",
             needs_key: None,
-            active: false,
+            impact: Impact::Passive,
         }
     }
 
@@ -366,6 +388,8 @@ mod tests {
                 "Missing Content-Security-Policy",
                 "Page can be framed (clickjacking)",
                 "Missing X-Content-Type-Options",
+                "Missing Referrer-Policy",
+                "Missing Permissions-Policy",
                 "Version disclosed in server",
                 "Cookie sid without secure, samesite"
             ]
@@ -382,6 +406,8 @@ mod tests {
                 "default-src 'self'; frame-ancestors 'none'",
             ),
             ("x-content-type-options", "nosniff"),
+            ("referrer-policy", "strict-origin-when-cross-origin"),
+            ("permissions-policy", "camera=(), microphone=()"),
             ("server", "nginx"),
             ("set-cookie", "sid=1; Secure; HttpOnly; SameSite=Lax"),
         ]);

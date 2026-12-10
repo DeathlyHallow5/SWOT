@@ -5,6 +5,7 @@ const controls = {
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "no-referrer",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
 };
 
 const cases = {
@@ -38,8 +39,9 @@ export const fixture = createServer((request, response) => {
   if (path === "/") {
     const links = [...Object.keys(cases), ...Object.keys(apiCases), "/openapi.json"];
     const list = links.map((url) => `<li><a href="${url}">${url}</a></li>`).join("");
+    // The script reference is a fingerprint for the advisories fixture; the file itself is not served.
     response.writeHead(200, { ...controls, "Content-Type": "text/html; charset=utf-8" })
-      .end(`<!doctype html><html lang="en"><title>SWOT test fixture</title><h1>SWOT test fixture</h1><ul>${list}</ul></html>`);
+      .end(`<!doctype html><html lang="en"><title>SWOT test fixture</title><script src="/static/jquery-3.4.1.min.js"></script><h1>SWOT test fixture</h1><ul>${list}</ul></html>`);
   } else if (Object.hasOwn(cases, path)) {
     const [title, headers] = cases[path];
     response.writeHead(200, { ...headers, "Content-Type": "text/html; charset=utf-8" })
@@ -47,6 +49,10 @@ export const fixture = createServer((request, response) => {
   } else if (Object.hasOwn(apiCases, path)) {
     response.writeHead(200, { ...controls, "Cache-Control": apiCases[path], "Content-Type": "application/json" })
       .end(fixtureJson);
+  } else if (path === "/.well-known/security.txt") {
+    // Synthetic file: a Contact but no Expires, so one informational finding is expected.
+    response.writeHead(200, { ...controls, "Content-Type": "text/plain; charset=utf-8" })
+      .end("# SWOT fixture\nContact: mailto:security@example.test\n");
   } else if (path === "/openapi.json") {
     response.writeHead(200, { ...controls, "Content-Type": "application/json" }).end(JSON.stringify(spec));
   } else {

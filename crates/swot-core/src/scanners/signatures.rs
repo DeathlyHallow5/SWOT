@@ -4,7 +4,7 @@
 
 use super::{each, net};
 use crate::model::{Asset, AssetKind, Finding, Severity, asset_id};
-use crate::module::{Ctx, Module, ModuleInfo, Phase};
+use crate::module::{Ctx, Impact, Module, ModuleInfo, Phase};
 use regex::Regex;
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
@@ -81,6 +81,28 @@ pub fn builtin() -> Vec<Signature> {
     parse(DEFAULT).expect("built-in signatures are valid")
 }
 
+/// Rule of a finding title written before rules were recorded: `signatures.<id>` of the built-in
+/// signature whose category and name open the title.
+pub fn legacy_rule(title: &str) -> &'static str {
+    static PREFIXES: std::sync::LazyLock<Vec<(String, &'static str)>> =
+        std::sync::LazyLock::new(|| {
+            builtin()
+                .into_iter()
+                .map(|s| {
+                    let prefix = format!("{}: {}", category_title(&s.category), s.name);
+                    let rule: &'static str =
+                        Box::leak(format!("signatures.{}", s.id).into_boxed_str());
+                    (prefix, rule)
+                })
+                .collect()
+        });
+    PREFIXES
+        .iter()
+        .filter(|(prefix, _)| title == prefix || title.starts_with(&format!("{prefix} ")))
+        .max_by_key(|(prefix, _)| prefix.len())
+        .map_or("signatures.unknown", |(_, rule)| rule)
+}
+
 impl Signature {
     /// `Some(version)` when the response matches.
     pub fn check(
@@ -133,7 +155,7 @@ impl Module for Signatures {
             phase: Phase::Analyze,
             description: "Admin panels, exposed services, API docs and debug pages from the signature catalogue",
             needs_key: None,
-            active: true,
+            impact: Impact::Safe,
         }
     }
 
@@ -216,7 +238,8 @@ impl Module for Signatures {
                         .on(app_id.clone())
                         .detail(url.clone())
                         .evidence(format!("signature {} matched HTTP {status}", sig.id))
-                        .fix(sig.fix.clone()),
+                        .fix(sig.fix.clone())
+                        .rule(format!("signatures.{}", sig.id)),
                 );
             }
         })
@@ -274,6 +297,23 @@ mod tests {
                 ""
             ),
             Some(None)
+        );
+    }
+
+    #[test]
+    fn legacy_titles_map_to_signature_rules() {
+        assert_eq!(
+            legacy_rule("Admin panel: Grafana 10.1.0"),
+            "signatures.grafana"
+        );
+        assert_eq!(legacy_rule("Admin panel: Grafana"), "signatures.grafana");
+        assert_eq!(
+            legacy_rule("Exposed: Directory listing"),
+            "signatures.directory-listing"
+        );
+        assert_eq!(
+            legacy_rule("Admin panel: Unknown thing"),
+            "signatures.unknown"
         );
     }
 

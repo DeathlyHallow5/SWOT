@@ -77,6 +77,75 @@ For an observed HTTP response that is expected to be private, set `"private_resp
 in the observations JSON. SWOT can then report an explicit public cache directive or positive
 shared TTL. A public response without that privacy expectation does not produce this finding.
 
+## Advisory correlation
+
+The `advisories` module runs in the `correlate` phase after every other module. It reads
+technology assets with a version (`nginx@1.18.0`, `jQuery@3.4.1`), maps the name to advisory
+packages and compares the version with locally supplied OSV records. It sends no traffic.
+
+```sh
+swot advisories ./osv/ --json
+swot scan example.test --advisories ./osv/ --out scan.json
+swot serve --advisories ./osv/ --advisories extra.json --products products.toml
+```
+
+`--advisories` accepts OSV JSON files (an object or an array) and directories, whose `.json`
+files are read without descending into subdirectories. Each file is limited to 8 MiB. Records
+whose id was already loaded are ignored. Withdrawn records never match. Explicit versions and
+`SEMVER` ranges are evaluated as in the dependency audit; `ECOSYSTEM` ranges are evaluated when
+their boundaries read as versions, approximating the ecosystem's ordering by semantic versioning.
+Fingerprinted versions are read leniently: `v2.4` becomes `2.4.0` and a fourth component is dropped.
+
+The built-in product map (`crates/swot-core/advisories/products.toml`) links technology names to
+packages in npm, PyPI, Packagist, Go and Maven. Pass `--products` with more `[[product]]` entries
+to extend it. Every technology is additionally looked up in the private ecosystem `SWOT`, so a
+record with `"package": {"ecosystem": "SWOT", "name": "nginx"}` matches the fingerprinted nginx
+version directly. Use it for products that no public ecosystem tracks.
+
+Each match becomes a finding with the record id, the first CVE alias, the first CWE, the CVSS v3
+vector and the first HTTPS reference in `classification`, and `confidence: "tentative"`. Severity
+comes from the CVSS v3.0/3.1 base score when the record has one, else from
+`database_specific.severity`, else medium. The remediation names the smallest fixed version above
+the matched one. Technology assets gain `advisories_checked` and a match count. In a diff or a
+finding timeline, an advisory finding is resolved only when the newer scan carries that marker;
+a scan without loaded records leaves it as not rechecked. See the
+[advisory fixture](labs/advisories/README.md) and the
+[vulnerability-scanner roadmap](docs/ROADMAP-VULN.ru.md).
+
+## Module impact levels
+
+Every module declares an impact level. `passive` modules read third-party sources or the scan's
+own graph and send nothing to the target. `safe` modules send ordinary client traffic: TCP
+connects, GET requests to known paths, DNS lookups. `intrusive` modules could change state or
+trip defences and run only with consent: `swot scan --allow-intrusive`, or `swot serve
+--allow-intrusive` together with `allow_intrusive: true` in the scan request. Without consent an
+intrusive module is left out, and naming one in `--only` is an error. No built-in module is
+intrusive yet; the level exists so future checks join an existing consent model.
+
+`swot modules` and `GET /api/modules` list the level. A snapshot records `modules`, one entry per
+module that ran, with its phase, impact and whether it finished without an error. `swot diff` and
+the finding timeline treat a finding whose module did not run, or failed, as not rechecked.
+Snapshots without the list keep the previous per-module rules.
+
+## Passive checks and rule identifiers
+
+The `tls` module opens four handshakes per HTTPS origin, offering TLS 1.0, 1.1, 1.2 and 1.3 in
+turn, and drops each connection after the ServerHello. It reports deprecated versions that were
+accepted, a missing TLS 1.3 offer and a weak cipher preference when the server picks CBC, 3DES or
+RSA key exchange although modern AEAD suites were offered first. The web app asset records
+`tls_versions` and `tls_cipher`. The `wellknown` module fetches `/.well-known/security.txt` once
+per origin and reports a missing file, a missing Contact or Expires, and an expired or unreadable
+Expires. Both modules are `safe` and mark findings as `likely`.
+
+The headers module now also checks `Referrer-Policy` and `Permissions-Policy` on HTML responses,
+and the HTTP probe reports mixed content on HTTPS pages. Fingerprints read library versions from
+versioned CDN paths such as `/lodash@4.17.21/` or `/moment.js/2.29.4/`.
+
+Every finding has a stable rule identifier, read with `swot_core::rules::rule_of`: the HTTP
+observation's rule, the finding's own `rule`, or a mapping from module and title for snapshots
+written before rules were stored. `swot diff` and finding timelines key on it, so a reworded title
+does not become a new finding. Add a rule to any new finding with `Finding::rule`.
+
 ## Sitemap, response contracts and rechecks
 
 For an explicit crawl origin, SWOT reads `/sitemap.xml` as a URL-set within the existing request

@@ -42,6 +42,10 @@ Panel pokazuje zdarzenia na żywo, graf zasobów, ustalenia z dowodami, histori�
 
 Zastąp `example.test` celem, który masz zgodę testować. Adresy prywatne są domyślnie blokowane. Dla odizolowanego środowiska podaj jego adres HTTP z portem i użyj `--allow-private --skip ports`.
 
+Skan zapisuje też akceptowane wersje TLS, preferowany zestaw szyfrów i `security.txt` każdej usługi HTTPS, a każde ustalenie ma stały identyfikator reguły.
+
+Aby zgłaszać znane podatności wykrytych wersji technologii, przekaż lokalne rekordy OSV przez `--advisories ./osv/` do `swot scan` lub `swot serve`. `swot advisories ./osv/` sprawdza pliki i wymienia objęte produkty. Takie ustalenia zawierają identyfikator biuletynu, CVE, CWE i CVSS i są oznaczone jako wstępne do czasu weryfikacji. Szczegóły w [DEVELOPMENT.md](DEVELOPMENT.md#advisory-correlation).
+
 ## Kompilacja ze źródeł
 
 Potrzebujesz Node.js 24 i aktualnego stabilnego Rusta. Zbuduj panel przed kompilacją programu.

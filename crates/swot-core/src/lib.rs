@@ -5,6 +5,7 @@
 //! Every network request goes through the shared [`RateLimiter`] and every discovered host through
 //! the [`Scope`] guard, so a scan never leaves the target it was started for.
 
+pub mod advisories;
 pub mod assessment;
 pub mod coverage;
 pub mod dependencies;
@@ -14,10 +15,11 @@ pub mod history;
 pub mod model;
 pub mod module;
 pub mod rate;
+pub mod rules;
 pub mod scanners;
 pub mod scope;
 
-pub use model::{Asset, AssetKind, Edge, Event, Finding, Severity};
+pub use model::{Asset, AssetKind, Confidence, Edge, Event, Finding, Severity};
 pub use module::{Ctx, Graph, Module, ModuleInfo, Phase};
 pub use rate::RateLimiter;
 pub use scope::{Scope, ScopeError, Target, TargetKind};

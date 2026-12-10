@@ -3,7 +3,7 @@
 //! and never written into results.
 
 use super::{add_host, net};
-use crate::module::{Ctx, Module, ModuleInfo, Phase};
+use crate::module::{Ctx, Impact, Module, ModuleInfo, Phase};
 use crate::scope::TargetKind;
 use serde_json::Value;
 
@@ -129,7 +129,7 @@ impl Module for KeySource {
             phase: Phase::Discover,
             description: self.0.description(),
             needs_key: Some(self.0.key_name()),
-            active: false,
+            impact: Impact::Passive,
         }
     }
 

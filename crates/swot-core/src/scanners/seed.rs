@@ -1,5 +1,5 @@
 use crate::model::{Asset, AssetKind};
-use crate::module::{Ctx, Module, ModuleInfo, Phase};
+use crate::module::{Ctx, Impact, Module, ModuleInfo, Phase};
 use crate::scope::TargetKind;
 
 /// Puts the scan target into the graph so later phases have a starting point.
@@ -13,7 +13,7 @@ impl Module for Seed {
             phase: Phase::Discover,
             description: "Add the target to the graph",
             needs_key: None,
-            active: false,
+            impact: Impact::Passive,
         }
     }
 

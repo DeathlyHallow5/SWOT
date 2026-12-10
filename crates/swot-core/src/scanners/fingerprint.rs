@@ -212,6 +212,116 @@ const RULES: &[Rule] = &[
         Src::Body,
         r"googletagmanager\.com/gtag|google-analytics\.com/analytics\.js",
     ),
+    // Versioned CDN paths: /<package>@<version>/ (jsDelivr, unpkg) or /<package>/<version>/ (cdnjs).
+    r(
+        "jQuery",
+        "library",
+        Src::Body,
+        r"(?i)/jquery[@/](\d+\.\d+\.\d+)/",
+    ),
+    r(
+        "Bootstrap",
+        "library",
+        Src::Body,
+        r"(?i)/bootstrap[@/](\d+\.\d+\.\d+)/",
+    ),
+    r(
+        "Vue.js",
+        "library",
+        Src::Body,
+        r"(?i)/vue[@/](\d+\.\d+\.\d+)/",
+    ),
+    r(
+        "React",
+        "library",
+        Src::Body,
+        r"(?i)/react(?:-dom)?[@/](\d+\.\d+\.\d+)/",
+    ),
+    r(
+        "lodash",
+        "library",
+        Src::Body,
+        r"(?i)/lodash(?:\.js)?[@/](\d+\.\d+\.\d+)/",
+    ),
+    r(
+        "lodash",
+        "library",
+        Src::Body,
+        r"(?i)\blodash(?:\.min)?\.js",
+    ),
+    r(
+        "moment",
+        "library",
+        Src::Body,
+        r"(?i)/moment(?:\.js)?[@/](\d+\.\d+\.\d+)/",
+    ),
+    r(
+        "moment",
+        "library",
+        Src::Body,
+        r"(?i)\bmoment(?:\.min)?\.js",
+    ),
+    r(
+        "axios",
+        "library",
+        Src::Body,
+        r"(?i)/axios[@/](\d+\.\d+\.\d+)/",
+    ),
+    r("axios", "library", Src::Body, r"(?i)\baxios(?:\.min)?\.js"),
+    r(
+        "Handlebars",
+        "library",
+        Src::Body,
+        r"(?i)/handlebars(?:\.js)?[@/](\d+\.\d+\.\d+)/",
+    ),
+    r(
+        "Handlebars",
+        "library",
+        Src::Body,
+        r"(?i)\bhandlebars(?:\.min)?\.js",
+    ),
+    r(
+        "Underscore",
+        "library",
+        Src::Body,
+        r"(?i)/underscore(?:\.js)?[@/](\d+\.\d+\.\d+)/",
+    ),
+    r(
+        "Underscore",
+        "library",
+        Src::Body,
+        r"(?i)\bunderscore(?:-min|\.min)?\.js",
+    ),
+    r(
+        "DOMPurify",
+        "library",
+        Src::Body,
+        r"(?i)/dompurify[@/](\d+\.\d+\.\d+)/",
+    ),
+    r(
+        "DOMPurify",
+        "library",
+        Src::Body,
+        r"(?i)\bpurify(?:\.min)?\.js",
+    ),
+    r(
+        "Chart.js",
+        "library",
+        Src::Body,
+        r"(?i)/chart\.js[@/](\d+\.\d+\.\d+)/",
+    ),
+    r(
+        "Swiper",
+        "library",
+        Src::Body,
+        r"(?i)/swiper[@/](\d+\.\d+\.\d+)/",
+    ),
+    r(
+        "AngularJS",
+        "library",
+        Src::Body,
+        r"(?i)/angular(?:\.js|js)?[@/](1\.\d+\.\d+)/",
+    ),
 ];
 
 static COMPILED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
@@ -277,6 +387,29 @@ mod tests {
                 "WordPress@6.4.3",
                 "jQuery",
                 "nginx@1.25.3"
+            ]
+        );
+    }
+
+    #[test]
+    fn versions_come_from_cdn_paths() {
+        let body = r#"<script src="https://cdn.jsdelivr.net/npm/lodash@4.17.21/lodash.min.js"></script>
+          <script src="https://cdnjs.cloudflare.com/ajax/libs/moment.js/2.29.4/moment.min.js"></script>
+          <script src="https://unpkg.com/vue@3.4.0/dist/vue.global.js"></script>
+          <script src="https://cdnjs.cloudflare.com/ajax/libs/angular.js/1.8.3/angular.min.js"></script>
+          <script src="/assets/axios.min.js"></script>"#;
+        let t: Vec<String> = detect(&BTreeMap::new(), body)
+            .iter()
+            .map(Tech::key)
+            .collect();
+        assert_eq!(
+            t,
+            [
+                "AngularJS@1.8.3",
+                "Vue.js@3.4.0",
+                "axios",
+                "lodash@4.17.21",
+                "moment@2.29.4"
             ]
         );
     }

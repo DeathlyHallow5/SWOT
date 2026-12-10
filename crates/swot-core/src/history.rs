@@ -1,6 +1,6 @@
 //! Finding state derived from retained scan snapshots, in scan order.
 
-use crate::diff::{Snapshot, finding_key, header_rechecked};
+use crate::diff::{Snapshot, advisories_rechecked, finding_key, header_rechecked};
 use crate::model::{Asset, Finding};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -85,7 +85,12 @@ impl History {
                 .asset
                 .as_deref()
                 .and_then(|id| snapshot.assets.iter().find(|asset| Asset::id(asset) == id));
-            if finished && header_rechecked(finding, |_| asset) {
+            let rechecked = snapshot.module_ran(&finding.module) != Some(false)
+                && match finding.module.as_str() {
+                    "advisories" => advisories_rechecked(&snapshot.assets),
+                    _ => header_rechecked(finding, |_| asset),
+                };
+            if finished && rechecked {
                 self.resolved = true;
                 State::Resolved
             } else {

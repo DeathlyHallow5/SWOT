@@ -29,8 +29,12 @@ use tokio_util::sync::CancellationToken;
 
 pub struct Config {
     pub allow_private: bool,
+    /// Let scans request modules of intrusive impact.
+    pub allow_intrusive: bool,
     pub max_rate: u32,
     pub token: Option<String>,
+    /// Advisory records and product map loaded at start-up, shared by every scan.
+    pub knowledge: runner::Knowledge,
 }
 
 struct Live {
@@ -134,14 +138,20 @@ fn url_param(query: &str, name: &str) -> Option<String> {
 
 async fn modules(State(app): S) -> Json<Value> {
     let keys = keys(&app);
+    let advisories = app.cfg.knowledge.advisories.len();
     let list: Vec<Value> = scanners::all()
         .iter()
         .map(|m| {
             let i = m.info();
-            json!({
-                "name": i.name, "phase": i.phase, "description": i.description, "active": i.active,
-                "needs_key": i.needs_key, "ready": i.needs_key.is_none_or(|k| keys.contains_key(k)),
-            })
+            let mut entry = json!({
+                "name": i.name, "phase": i.phase, "description": i.description, "active": i.active(),
+                "impact": i.impact, "needs_key": i.needs_key,
+                "ready": i.needs_key.is_none_or(|k| keys.contains_key(k)),
+            });
+            if i.name == "advisories" {
+                entry["records"] = json!(advisories);
+            }
+            entry
         })
         .collect();
     Json(json!(list))
@@ -166,6 +176,11 @@ async fn start_scan(
             "private targets are disabled on this server (start it with --allow-private)",
         ));
     }
+    if opts.allow_intrusive && !app.cfg.allow_intrusive {
+        return Err(bad(
+            "intrusive modules are disabled on this server (start it with --allow-intrusive)",
+        ));
+    }
     if opts.rate == 0 || opts.rate > app.cfg.max_rate {
         return Err(bad(format!(
             "rate must be between 1 and {}",
@@ -173,7 +188,14 @@ async fn start_scan(
         )));
     }
     let target = Target::parse(&opts.target, opts.allow_private).map_err(|e| bad(e.to_string()))?;
-    let modules = runner::modules(&opts.only, &opts.skip, &[]).map_err(|e| bad(e.to_string()))?;
+    let modules = runner::modules(
+        &opts.only,
+        &opts.skip,
+        &[],
+        &app.cfg.knowledge,
+        opts.allow_intrusive,
+    )
+    .map_err(|e| bad(e.to_string()))?;
     let id = app.db.create_scan(
         &target.host,
         &serde_json::to_value(&opts).unwrap_or_default(),
@@ -520,7 +542,7 @@ async fn get_settings(State(app): S) -> R<Json<Value>> {
         keys.insert(name.to_string(), v);
     }
     Ok(Json(
-        json!({ "keys": keys, "allow_private": app.cfg.allow_private, "max_rate": app.cfg.max_rate }),
+        json!({ "keys": keys, "allow_private": app.cfg.allow_private, "allow_intrusive": app.cfg.allow_intrusive, "max_rate": app.cfg.max_rate }),
     ))
 }
 
@@ -552,8 +574,10 @@ mod tests {
             Db::memory().unwrap(),
             Config {
                 allow_private: true,
+                allow_intrusive: false,
                 max_rate: 100,
                 token: token.map(str::to_owned),
+                knowledge: Default::default(),
             },
         ))
     }
@@ -686,8 +710,10 @@ mod tests {
             db,
             Config {
                 allow_private: false,
+                allow_intrusive: false,
                 max_rate: 100,
                 token: None,
+                knowledge: Default::default(),
             },
         ));
         let (status, timeline) = call(

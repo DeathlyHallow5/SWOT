@@ -9,6 +9,7 @@ use std::future::Future;
 use std::net::IpAddr;
 use std::sync::Arc;
 
+pub mod advisories;
 mod crawl;
 pub mod crtsh;
 pub mod dns;
@@ -21,6 +22,8 @@ pub mod ports;
 pub mod seed;
 pub mod signatures;
 pub mod sources;
+pub mod tls;
+pub mod wellknown;
 
 /// All built-in modules, in no particular order (the engine sorts them by phase).
 pub fn all() -> Vec<Arc<dyn Module>> {
@@ -32,8 +35,11 @@ pub fn all() -> Vec<Arc<dyn Module>> {
         Arc::new(ports::Ports),
         Arc::new(http::Http),
         Arc::new(headers::Headers),
+        Arc::new(tls::Tls),
+        Arc::new(wellknown::WellKnown),
         Arc::new(exposures::Exposures),
         Arc::new(signatures::Signatures::default()),
+        Arc::new(advisories::Advisories::default()),
     ];
     v.extend(sources::ALL.map(|s| Arc::new(sources::KeySource(s)) as Arc<dyn Module>));
     v

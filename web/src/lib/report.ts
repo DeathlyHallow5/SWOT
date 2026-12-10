@@ -25,7 +25,9 @@ export function renderReport(scan: ScanRow, snapshot: Snapshot, lang: Lang, t: (
   <p class="meta">${escapeHtml(finding.severity.toUpperCase())} · ${escapeHtml(t("findings.module"))}: ${escapeHtml(finding.module)}
   ${asset ? ` · ${escapeHtml(t("findings.asset"))}: ${escapeHtml(asset)}` : ""}</p>
   ${finding.observation ? `<p>${escapeHtml(t("finding.observation"))}: ${escapeHtml(finding.observation.method)} ${escapeHtml(finding.observation.route)} · HTTP ${escapeHtml(String(finding.observation.status))} · ${escapeHtml(finding.observation.rule)}<br>${escapeHtml(t("finding.observed"))}</p>` : ""}
-  ${finding.classification ? `<p>${escapeHtml(t("finding.classification"))}: ${escapeHtml([finding.classification.cve, finding.classification.cwe, finding.classification.cvss, finding.classification.source].filter(Boolean).join(" · "))}</p>` : ""}
+  ${finding.confidence ? `<p>${escapeHtml(t("finding.confidence"))}: ${escapeHtml(t(`finding.confidence.${finding.confidence}` as Key))}</p>` : ""}
+  ${finding.rule && !finding.observation ? `<p>${escapeHtml(t("findings.module"))}: ${escapeHtml(finding.module)} · ${escapeHtml(finding.rule)}</p>` : ""}
+  ${finding.classification ? `<p>${escapeHtml(t("finding.classification"))}: ${escapeHtml([finding.classification.reference, finding.classification.cve, finding.classification.cwe, finding.classification.cvss, finding.classification.source].filter(Boolean).join(" · "))}${finding.classification.url && /^https:\/\/[^\s"'<>]+$/.test(finding.classification.url) ? ` · <a href="${escapeHtml(finding.classification.url)}" rel="noopener noreferrer">${escapeHtml(t("finding.source"))}</a>` : ""}</p>` : ""}
   ${detail ? `<p>${escapeHtml(detail)}</p>` : ""}
   ${finding.evidence ? `<h4>${escapeHtml(t("findings.evidence"))}</h4><pre>${escapeHtml(finding.evidence)}</pre>` : ""}
   ${finding.remediation ? `<h4>${escapeHtml(t("findings.fix"))}</h4><p>${escapeHtml(finding.remediation)}</p>` : ""}

@@ -6,11 +6,12 @@ The fixture publishes `http://127.0.0.1:18080/`. All response content is synthet
 | Route | Expected observation |
 | --- | --- |
 | `/` | Links to the four comparison routes and the OpenAPI document |
-| `/pages/baseline` | CSP, X-Content-Type-Options and X-Frame-Options are present |
-| `/pages/header-sample` | Those three headers are absent |
+| `/pages/baseline` | CSP, X-Content-Type-Options, X-Frame-Options, Referrer-Policy and Permissions-Policy are present |
+| `/pages/header-sample` | Only Referrer-Policy is present |
 | `/api/baseline` | Cache-Control is private, no-store |
 | `/api/cache-sample` | Cache-Control is public, max-age=60, on an intentionally public synthetic response |
 | `/openapi.json` | Lists both API operations |
+| `/.well-known/security.txt` | Synthetic file with a Contact and no Expires |
 
 The cache pair validates the recorded policy. Public caching of the sample payload is expected.
 The fixture serves plain HTTP and implements GET and HEAD.

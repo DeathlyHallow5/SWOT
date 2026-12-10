@@ -4,12 +4,14 @@
 
 use super::{each, net};
 use crate::model::{Asset, AssetKind, Finding, Severity};
-use crate::module::{Ctx, Module, ModuleInfo, Phase};
+use crate::module::{Ctx, Impact, Module, ModuleInfo, Phase};
 use std::net::IpAddr;
 
 pub struct Exposures;
 
 pub struct Check {
+    /// Stable rule identifier, `exposures.<name>`.
+    pub rule: &'static str,
     pub path: &'static str,
     pub severity: Severity,
     pub title: &'static str,
@@ -68,6 +70,7 @@ fn ds_store(b: &str) -> Option<String> {
 
 pub const CHECKS: &[Check] = &[
     Check {
+        rule: "exposures.git",
         path: "/.git/HEAD",
         severity: Severity::High,
         title: "Git repository exposed",
@@ -75,6 +78,7 @@ pub const CHECKS: &[Check] = &[
         matches: git_head,
     },
     Check {
+        rule: "exposures.dotenv",
         path: "/.env",
         severity: Severity::High,
         title: "Environment file (.env) exposed",
@@ -82,6 +86,7 @@ pub const CHECKS: &[Check] = &[
         matches: dotenv,
     },
     Check {
+        rule: "exposures.actuator-env",
         path: "/actuator/env",
         severity: Severity::High,
         title: "Spring Boot actuator env exposed",
@@ -89,6 +94,7 @@ pub const CHECKS: &[Check] = &[
         matches: actuator_env,
     },
     Check {
+        rule: "exposures.server-status",
         path: "/server-status",
         severity: Severity::Medium,
         title: "Apache server-status exposed",
@@ -96,6 +102,7 @@ pub const CHECKS: &[Check] = &[
         matches: server_status,
     },
     Check {
+        rule: "exposures.phpinfo",
         path: "/phpinfo.php",
         severity: Severity::Medium,
         title: "phpinfo() page exposed",
@@ -103,6 +110,7 @@ pub const CHECKS: &[Check] = &[
         matches: phpinfo,
     },
     Check {
+        rule: "exposures.ds-store",
         path: "/.DS_Store",
         severity: Severity::Low,
         title: ".DS_Store file exposed",
@@ -119,7 +127,7 @@ impl Module for Exposures {
             phase: Phase::Analyze,
             description: "Exposed .git, .env, actuator, server-status, phpinfo, .DS_Store",
             needs_key: None,
-            active: true,
+            impact: Impact::Safe,
         }
     }
 
@@ -166,7 +174,8 @@ impl Module for Exposures {
                         .on(app_id)
                         .detail(url)
                         .evidence(evidence)
-                        .fix(check.fix),
+                        .fix(check.fix)
+                        .rule(check.rule),
                 );
             }
         })

@@ -22,6 +22,17 @@ export interface Edge {
   rel: string;
 }
 
+export type Confidence = "tentative" | "likely" | "confirmed";
+
+export interface Classification {
+  cve?: string;
+  cwe?: string;
+  cvss?: string;
+  source: string;
+  reference?: string;
+  url?: string;
+}
+
 export interface Finding {
   module: string;
   severity: Severity;
@@ -31,7 +42,9 @@ export interface Finding {
   evidence?: string;
   remediation?: string;
   observation?: { rule: string; method: string; route: string; status: number };
-  classification?: { cve?: string; cwe?: string; cvss?: string; source: string };
+  classification?: Classification;
+  confidence?: Confidence;
+  rule?: string;
 }
 
 export interface RuleCheck {
@@ -123,6 +136,7 @@ export interface Counts {
 export interface ScanOptions {
   target: string;
   allow_private?: boolean;
+  allow_intrusive?: boolean;
   rate?: number;
   only?: string[];
   skip?: string[];
@@ -143,6 +157,8 @@ export interface Snapshot {
   target: { kind: "domain" | "ip"; host: string; port?: number };
   started: string;
   finished: string;
+  completed?: boolean;
+  modules?: ModuleRecord[];
   assets: Asset[];
   edges: Edge[];
   findings: Finding[];
@@ -165,13 +181,25 @@ export interface Diff {
   persistent_findings?: Finding[];
 }
 
+export type Impact = "passive" | "safe" | "intrusive";
+
+export interface ModuleRecord {
+  name: string;
+  phase: ModuleInfo["phase"];
+  impact: Impact;
+  ok: boolean;
+}
+
 export interface ModuleInfo {
   name: string;
-  phase: "discover" | "resolve" | "ports" | "probe" | "analyze";
+  phase: "discover" | "resolve" | "ports" | "probe" | "analyze" | "correlate";
   description: string;
   active: boolean;
+  impact: Impact;
   needs_key: string | null;
   ready: boolean;
+  /** Advisory records loaded on the server; only on the advisories module. */
+  records?: number;
 }
 
 export interface TargetRow {
@@ -188,6 +216,7 @@ export interface KeyState {
 export interface Settings {
   keys: Record<string, KeyState>;
   allow_private: boolean;
+  allow_intrusive?: boolean;
   max_rate: number;
 }
 

@@ -560,7 +560,7 @@ mod tests {
         let observations = serde_json::from_value(json!([
             {"method":"GET", "route":"/pages/baseline", "status":200, "headers":{
                 "Content-Type":"text/html", "Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'",
-                "X-Content-Type-Options":"nosniff"
+                "X-Content-Type-Options":"nosniff", "Referrer-Policy":"no-referrer", "Permissions-Policy":"camera=()"
             }},
             {"method":"GET", "route":"/pages/header-sample", "status":200, "headers":{"Content-Type":"text/html"}},
             {"method":"GET", "route":"/api/users/41", "status":200, "headers":{
@@ -583,7 +583,7 @@ mod tests {
         assert!(result.routes.iter().any(|r| r.route == "/api/unavailable"
             && r.state == "unavailable"
             && r.status == Some(401)));
-        assert_eq!(result.findings.len(), 3);
+        assert_eq!(result.findings.len(), 5);
         assert!(
             result.findings.iter().all(
                 |finding| finding.observation.as_ref().unwrap().route == "/pages/header-sample"

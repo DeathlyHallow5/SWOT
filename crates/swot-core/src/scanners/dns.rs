@@ -2,7 +2,7 @@
 
 use super::{add_host, each, net};
 use crate::model::{Asset, AssetKind, Finding, Severity, asset_id};
-use crate::module::{Ctx, Module, ModuleInfo, Phase};
+use crate::module::{Ctx, Impact, Module, ModuleInfo, Phase};
 use crate::scope::{TargetKind, is_public};
 use hickory_resolver::proto::rr::{RData, RecordType};
 use std::collections::HashSet;
@@ -187,7 +187,7 @@ impl Module for Brute {
             phase: Phase::Discover,
             description: "Common subdomain names, wildcard-aware",
             needs_key: None,
-            active: true,
+            impact: Impact::Safe,
         }
     }
 
@@ -243,7 +243,7 @@ impl Module for Dns {
             phase: Phase::Resolve,
             description: "A/AAAA/CNAME/MX/NS/TXT, SPF and DMARC, dangling CNAMEs",
             needs_key: None,
-            active: false,
+            impact: Impact::Passive,
         }
     }
 
@@ -303,6 +303,7 @@ async fn resolve_host(ctx: &Ctx, r: &hickory_resolver::TokioResolver, host: &str
                 Some(p) => (Severity::High, format!("Possible subdomain takeover ({p})")),
                 None => (Severity::Medium, "Dangling CNAME".to_string()),
             };
+            let rule = crate::rules::legacy_rule("dns", &title);
             ctx.finding(
                 Finding::new("dns", sev, title)
                     .on(host_id.clone())
@@ -310,7 +311,8 @@ async fn resolve_host(ctx: &Ctx, r: &hickory_resolver::TokioResolver, host: &str
                         "{host} is an alias of {c}, which does not resolve."
                     ))
                     .evidence(format!("{host}. CNAME {c}."))
-                    .fix("Remove the CNAME record or claim the resource it points to."),
+                    .fix("Remove the CNAME record or claim the resource it points to.")
+                    .rule(rule),
             );
         }
     }
@@ -329,7 +331,8 @@ async fn resolve_host(ctx: &Ctx, r: &hickory_resolver::TokioResolver, host: &str
                 .on(host_id.clone())
                 .evidence(format!("{host} → {ip}"))
                 .detail("Internal addressing is visible to anyone; the host was not scanned.")
-                .fix("Serve internal names from an internal DNS zone only."),
+                .fix("Serve internal names from an internal DNS zone only.")
+                .rule("dns.internal-address"),
             );
         }
     }
@@ -385,7 +388,8 @@ async fn mail_policy(ctx: &Ctx, r: &hickory_resolver::TokioResolver, domain: &st
                         "Publish one SPF record ending in -all or ~all."
                     } else {
                         "Publish a DMARC record with p=quarantine or p=reject."
-                    }),
+                    })
+                    .rule(crate::rules::legacy_rule("dns", title)),
             );
         }
     }

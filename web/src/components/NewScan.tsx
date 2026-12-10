@@ -8,7 +8,7 @@ import { useI18n } from "@/lib/i18n";
 import { useData } from "@/lib/use-data";
 import { ErrorNote } from "./ErrorNote";
 
-const PHASES: ModuleInfo["phase"][] = ["discover", "resolve", "ports", "probe", "analyze"];
+const PHASES: ModuleInfo["phase"][] = ["discover", "resolve", "ports", "probe", "analyze", "correlate"];
 
 export function NewScan({ initialTarget = "" }: { initialTarget?: string }) {
   const { t } = useI18n();
@@ -18,6 +18,7 @@ export function NewScan({ initialTarget = "" }: { initialTarget?: string }) {
   const [target, setTarget] = useState(initialTarget);
   const [rate, setRate] = useState(20);
   const [priv, setPriv] = useState(false);
+  const [intrusive, setIntrusive] = useState(false);
   const [off, setOff] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error | null>(null);
@@ -42,8 +43,8 @@ export function NewScan({ initialTarget = "" }: { initialTarget?: string }) {
     setBusy(true);
     setError(null);
     try {
-      const skip = [...off, ...(modules.data?.filter((m) => !m.ready).map((m) => m.name) ?? [])];
-      const row = await api.start({ target: target.trim(), rate, allow_private: priv, skip: [...new Set(skip)] });
+      const skip = [...off, ...(modules.data?.filter((m) => !m.ready || (m.impact === "intrusive" && !intrusive)).map((m) => m.name) ?? [])];
+      const row = await api.start({ target: target.trim(), rate, allow_private: priv, allow_intrusive: intrusive, skip: [...new Set(skip)] });
       router.push(`/scan/?id=${row.id}`);
     } catch (err) {
       setError(err as Error);
@@ -103,6 +104,12 @@ export function NewScan({ initialTarget = "" }: { initialTarget?: string }) {
               {t("new.private")}
             </label>
           )}
+          {settings.data?.allow_intrusive && modules.data?.some((m) => m.impact === "intrusive") && (
+            <label className="mt-3 flex items-center gap-2 text-sm text-ink-2">
+              <input type="checkbox" checked={intrusive} onChange={(e) => setIntrusive(e.target.checked)} className="accent-[var(--signal)]" />
+              {t("new.allowIntrusive")}
+            </label>
+          )}
         </div>
         <div>
           <span className="text-xs font-semibold uppercase tracking-wide text-ink-3">{t("new.modules")}</span>
@@ -111,21 +118,23 @@ export function NewScan({ initialTarget = "" }: { initialTarget?: string }) {
               <div key={g.phase} className="flex flex-wrap items-center gap-1.5">
                 <span className="num w-16 text-[11px] uppercase text-ink-3">{g.phase}</span>
                 {g.items.map((m) => {
-                  const on = m.ready && !off.has(m.name);
+                  const locked = m.impact === "intrusive" && !intrusive;
+                  const usable = m.ready && !locked;
+                  const on = usable && !off.has(m.name);
                   return (
                     <button
                       type="button"
                       key={m.name}
-                      disabled={!m.ready}
+                      disabled={!usable}
                       onClick={() => toggle(m.name)}
                       aria-pressed={on}
-                      title={`${m.description}${m.ready ? "" : ` — ${t("new.needsKey")}`}`}
+                      title={`${m.description}${m.ready ? "" : ` — ${t("new.needsKey")}`}${locked ? ` — ${t("new.intrusiveLocked")}` : ""}${m.records === 0 ? ` — ${t("new.noAdvisories")}` : ""}`}
                       className={`num rounded-md border px-2 py-1 text-xs transition-colors ${
                         on ? "border-signal/50 bg-signal-soft text-ink" : "border-line text-ink-3"
-                      } ${m.ready ? "" : "cursor-not-allowed line-through opacity-60"}`}
+                      } ${usable ? "" : "cursor-not-allowed line-through opacity-60"}`}
                     >
                       {m.name}
-                      <span className="ml-1 text-[10px] text-ink-3">{m.active ? "●" : "○"}</span>
+                      <span className="ml-1 text-[10px] text-ink-3">{m.impact === "intrusive" ? "◆" : m.impact === "safe" ? "●" : "○"}</span>
                     </button>
                   );
                 })}
@@ -133,7 +142,7 @@ export function NewScan({ initialTarget = "" }: { initialTarget?: string }) {
             ))}
           </div>
           <p className="mt-2 text-[11px] text-ink-3">
-            ● {t("new.active")} · ○ {t("new.passive")}
+            ○ {t("new.passive")} · ● {t("new.safe")} · ◆ {t("new.intrusive")}
           </p>
         </div>
       </div>

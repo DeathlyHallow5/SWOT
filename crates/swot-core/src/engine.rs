@@ -1,15 +1,16 @@
 //! Runs a set of modules phase by phase over one scan.
 
 use crate::model::Event;
-use crate::module::{Ctx, Module, Phase};
+use crate::module::{Ctx, Impact, Module, ModuleRecord, Phase};
 use std::sync::Arc;
 use tokio::task::JoinSet;
 
 /// Run `modules` in phase order, in parallel within a phase. Module errors are reported as events
-/// and do not stop the scan; cancellation does.
-pub async fn run(ctx: &Ctx, modules: &[Arc<dyn Module>]) {
+/// and do not stop the scan; cancellation does. Returns one record per module that was started.
+pub async fn run(ctx: &Ctx, modules: &[Arc<dyn Module>]) -> Vec<ModuleRecord> {
     let total = modules.len() as u32;
     let mut done = 0;
+    let mut records = Vec::new();
     for phase in Phase::ALL {
         if ctx.is_cancelled() {
             break;
@@ -17,7 +18,8 @@ pub async fn run(ctx: &Ctx, modules: &[Arc<dyn Module>]) {
         let mut set = JoinSet::new();
         for m in modules.iter().filter(|m| m.info().phase == phase) {
             let m = m.clone();
-            let name = m.info().name;
+            let info = m.info();
+            let name = info.name;
             let ctx = ctx.for_module(name);
             ctx.emit(Event::ModuleStarted {
                 module: name.into(),
@@ -27,16 +29,26 @@ pub async fn run(ctx: &Ctx, modules: &[Arc<dyn Module>]) {
                     r = m.run(&ctx) => r,
                     _ = ctx.cancel().cancelled() => Err(anyhow::anyhow!("cancelled")),
                 };
-                (name, r)
+                (info, r)
             });
         }
         while let Some(res) = set.join_next().await {
-            let (module, error) = match res {
-                Ok((name, Ok(()))) => (name.to_string(), None),
-                Ok((name, Err(e))) => (name.to_string(), Some(format!("{e:#}"))),
-                Err(e) => ("?".to_string(), Some(format!("module panicked: {e}"))),
+            let (module, impact, error) = match res {
+                Ok((info, Ok(()))) => (info.name.to_string(), info.impact, None),
+                Ok((info, Err(e))) => (info.name.to_string(), info.impact, Some(format!("{e:#}"))),
+                Err(e) => (
+                    "?".to_string(),
+                    Impact::Passive,
+                    Some(format!("module panicked: {e}")),
+                ),
             };
             done += 1;
+            records.push(ModuleRecord {
+                name: module.clone(),
+                phase,
+                impact,
+                ok: error.is_none(),
+            });
             ctx.emit(Event::ModuleFinished {
                 module,
                 ok: error.is_none(),
@@ -45,6 +57,8 @@ pub async fn run(ctx: &Ctx, modules: &[Arc<dyn Module>]) {
             ctx.emit(Event::Progress { done, total });
         }
     }
+    records.sort_by(|a, b| (a.phase, &a.name).cmp(&(b.phase, &b.name)));
+    records
 }
 
 #[cfg(test)]
@@ -67,7 +81,7 @@ mod tests {
                 phase: Phase::Discover,
                 description: "",
                 needs_key: None,
-                active: false,
+                impact: Impact::Passive,
             }
         }
         async fn run(&self, ctx: &Ctx) -> anyhow::Result<()> {
@@ -92,7 +106,7 @@ mod tests {
                 phase: Phase::Resolve,
                 description: "",
                 needs_key: None,
-                active: false,
+                impact: Impact::Passive,
             }
         }
         async fn run(&self, ctx: &Ctx) -> anyhow::Result<()> {
@@ -118,7 +132,17 @@ mod tests {
         ));
         let rate = Arc::new(RateLimiter::new(100, 10, CancellationToken::new()));
         let ctx = Ctx::new(scope, rate, Default::default(), tx);
-        run(&ctx, &[Arc::new(Resolve), Arc::new(Names)]).await;
+        let records = run(&ctx, &[Arc::new(Resolve), Arc::new(Names)]).await;
+        assert_eq!(
+            records
+                .iter()
+                .map(|r| (r.name.as_str(), r.phase, r.ok))
+                .collect::<Vec<_>>(),
+            [
+                ("names", Phase::Discover, true),
+                ("resolve", Phase::Resolve, false)
+            ]
+        );
         drop(ctx);
         let mut events = vec![];
         while let Some(e) = rx.recv().await {

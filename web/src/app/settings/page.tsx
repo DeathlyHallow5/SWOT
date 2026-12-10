@@ -102,6 +102,7 @@ export default function SettingsPage() {
             <h2 className="font-bold">{t("settings.server")}</h2>
             <ul className="mt-3 space-y-1.5 text-ink-2">
               <li>{s.data.allow_private ? t("settings.privateOn") : t("settings.privateOff")}</li>
+              <li>{s.data.allow_intrusive ? t("settings.intrusiveOn") : t("settings.intrusiveOff")}</li>
               <li>
                 {t("settings.maxRate")}: <span className="num">{s.data.max_rate} req/s</span>
               </li>

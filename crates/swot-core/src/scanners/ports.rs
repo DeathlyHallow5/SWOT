@@ -4,7 +4,7 @@
 
 use super::each;
 use crate::model::{Asset, AssetKind, Finding, Severity, asset_id};
-use crate::module::{Ctx, Module, ModuleInfo, Phase};
+use crate::module::{Ctx, Impact, Module, ModuleInfo, Phase};
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
@@ -143,7 +143,7 @@ impl Module for Ports {
             phase: Phase::Ports,
             description: "TCP connect scan of 57 common ports with banners",
             needs_key: None,
-            active: true,
+            impact: Impact::Safe,
         }
     }
 
@@ -175,7 +175,8 @@ impl Module for Ports {
                         .on(pid)
                         .detail(format!("{ip}:{port} ({}) accepts connections from the internet.", service(port)))
                         .evidence(if banner.is_empty() { "TCP connect succeeded".to_string() } else { banner })
-                        .fix("Restrict the port with a firewall or bind the service to a private interface."),
+                        .fix("Restrict the port with a firewall or bind the service to a private interface.")
+                        .rule("ports.exposed"),
                 );
             }
         })

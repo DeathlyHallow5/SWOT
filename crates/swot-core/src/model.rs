@@ -15,6 +15,18 @@ pub enum Severity {
     Critical,
 }
 
+/// How strongly the evidence supports a finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Confidence {
+    /// Derived from a version string or inventory match; not verified on the running service.
+    Tentative,
+    /// A response or record directly shows the condition.
+    Likely,
+    /// Verified with an additional observation.
+    Confirmed,
+}
+
 /// The kind of thing an [`Asset`] describes. The key of an asset is unique per kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -118,6 +130,13 @@ pub struct Finding {
     pub observation: Option<Box<Observation>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub classification: Option<Box<Classification>>,
+    /// Absent in older snapshots and for modules that have not adopted it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<Confidence>,
+    /// Stable rule identifier (`tls.version.tls10`); see [`crate::rules`]. Findings with an
+    /// `observation` carry the rule there instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125,7 +144,14 @@ pub struct Classification {
     pub cve: Option<String>,
     pub cwe: Option<String>,
     pub cvss: Option<String>,
+    /// Where the classification comes from (`osv`, `vendor`…).
     pub source: String,
+    /// Identifier in that source, e.g. the advisory id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// HTTPS link to the source's page for the reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -148,7 +174,19 @@ impl Finding {
             remediation: String::new(),
             observation: None,
             classification: None,
+            confidence: None,
+            rule: None,
         }
+    }
+
+    pub fn rule(mut self, r: impl Into<String>) -> Self {
+        self.rule = Some(r.into());
+        self
+    }
+
+    pub fn confidence(mut self, c: Confidence) -> Self {
+        self.confidence = Some(c);
+        self
     }
 
     pub fn detail(mut self, d: impl Into<String>) -> Self {

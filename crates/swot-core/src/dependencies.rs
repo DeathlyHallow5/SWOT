@@ -1,5 +1,7 @@
 //! Offline dependency assessment. Advisory versions are matched only against recorded inventory.
+//! Advisory records and version ranges are handled by [`crate::advisories`].
 
+use crate::advisories::Catalogue;
 use anyhow::{Context, ensure};
 use percent_encoding::percent_decode_str;
 use semver::Version;
@@ -83,45 +85,6 @@ struct Component {
     components: Vec<Component>,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Advisories {
-    One(Advisory),
-    Many(Vec<Advisory>),
-}
-
-#[derive(Deserialize)]
-struct Advisory {
-    id: String,
-    #[serde(default)]
-    aliases: Vec<String>,
-    withdrawn: Option<String>,
-    #[serde(default)]
-    affected: Vec<Affected>,
-}
-
-#[derive(Deserialize)]
-struct Affected {
-    package: Option<AdvisoryPackage>,
-    #[serde(default)]
-    versions: Vec<String>,
-    #[serde(default)]
-    ranges: Vec<Range>,
-}
-
-#[derive(Deserialize)]
-struct AdvisoryPackage {
-    ecosystem: String,
-    name: String,
-}
-
-#[derive(Deserialize)]
-struct Range {
-    #[serde(rename = "type")]
-    kind: String,
-    events: Vec<BTreeMap<String, String>>,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Ecosystem {
     Cargo,
@@ -129,14 +92,6 @@ enum Ecosystem {
 }
 
 impl Ecosystem {
-    fn from_osv(name: &str) -> Option<Self> {
-        match name {
-            "crates.io" => Some(Self::Cargo),
-            "npm" => Some(Self::Npm),
-            _ => None,
-        }
-    }
-
     fn osv_name(self) -> &'static str {
         match self {
             Self::Cargo => "crates.io",
@@ -293,99 +248,6 @@ fn read_inventory(input: &str) -> anyhow::Result<(Inventory, usize)> {
     Ok((inventory, skipped))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum EventKind {
-    Introduced,
-    Fixed,
-    LastAffected,
-}
-
-struct VersionRange {
-    events: Vec<(Option<Version>, EventKind)>,
-    limits: Vec<Option<Version>>,
-}
-
-impl VersionRange {
-    fn parse(range: Range) -> Option<Self> {
-        if range.kind != "SEMVER" {
-            return None;
-        }
-        let mut events = Vec::new();
-        let mut limits = Vec::new();
-        for event in range.events {
-            if event.len() != 1 {
-                return None;
-            }
-            let (kind, version) = event.into_iter().next()?;
-            match kind.as_str() {
-                "introduced" if version == "0" => events.push((None, EventKind::Introduced)),
-                "introduced" => {
-                    events.push((Some(Version::parse(&version).ok()?), EventKind::Introduced))
-                }
-                "fixed" => events.push((Some(Version::parse(&version).ok()?), EventKind::Fixed)),
-                "last_affected" => events.push((
-                    Some(Version::parse(&version).ok()?),
-                    EventKind::LastAffected,
-                )),
-                "limit" if version == "*" => limits.push(None),
-                "limit" => limits.push(Some(Version::parse(&version).ok()?)),
-                _ => return None,
-            }
-        }
-        let has = |kind| events.iter().any(|(_, k)| *k == kind);
-        if !has(EventKind::Introduced) || has(EventKind::Fixed) && has(EventKind::LastAffected) {
-            return None;
-        }
-        events.sort_by(|(a, ak), (b, bk)| {
-            match (a, b) {
-                (Some(a), Some(b)) => a.cmp_precedence(b),
-                _ => a.cmp(b),
-            }
-            .then_with(|| ak.cmp(bk))
-        });
-        Some(Self { events, limits })
-    }
-
-    fn contains(&self, version: &Version) -> bool {
-        if !self.limits.is_empty()
-            && !self.limits.iter().any(|limit| {
-                limit
-                    .as_ref()
-                    .is_none_or(|limit| version.cmp_precedence(limit).is_lt())
-            })
-        {
-            return false;
-        }
-        self.events
-            .iter()
-            .fold(false, |affected, (boundary, kind)| {
-                let order = boundary
-                    .as_ref()
-                    .map(|boundary| version.cmp_precedence(boundary));
-                match (kind, order) {
-                    (
-                        EventKind::Introduced,
-                        None | Some(std::cmp::Ordering::Equal | std::cmp::Ordering::Greater),
-                    ) => true,
-                    (
-                        EventKind::Fixed,
-                        Some(std::cmp::Ordering::Equal | std::cmp::Ordering::Greater),
-                    )
-                    | (EventKind::LastAffected, Some(std::cmp::Ordering::Greater)) => false,
-                    _ => affected,
-                }
-            })
-    }
-}
-
-fn valid_advisory_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 120
-        && id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b':'))
-}
-
 /// Analyze a Cargo.lock, npm lockfile or CycloneDX inventory with locally supplied OSV records.
 pub fn audit(inventory: &str, osv: &str) -> anyhow::Result<Audit> {
     ensure!(
@@ -393,11 +255,7 @@ pub fn audit(inventory: &str, osv: &str) -> anyhow::Result<Audit> {
         "inputs are limited to 8 MiB each"
     );
     let (inventory, skipped_components) = read_inventory(inventory)?;
-    let records =
-        match serde_json::from_str::<Advisories>(osv).context("expected an OSV object or array")? {
-            Advisories::One(record) => vec![record],
-            Advisories::Many(records) => records,
-        };
+    let catalogue = Catalogue::parse(osv)?;
     let mut result = Audit {
         components: inventory
             .values()
@@ -405,68 +263,31 @@ pub fn audit(inventory: &str, osv: &str) -> anyhow::Result<Audit> {
             .map(BTreeSet::len)
             .sum(),
         skipped_components,
-        advisories: records.len(),
+        advisories: catalogue.len(),
         skipped_ranges: 0,
         matches: Vec::new(),
     };
-    let mut ids = BTreeSet::new();
-    for record in records {
-        ensure!(
-            valid_advisory_id(&record.id) && ids.insert(record.id.clone()),
-            "OSV records must have distinct, valid IDs"
-        );
-        if record.withdrawn.is_some() {
-            continue;
-        }
-        let mut matches = BTreeMap::new();
-        for affected in record.affected {
-            let Some(package) = affected.package else {
-                continue;
-            };
-            let Some(ecosystem) = Ecosystem::from_osv(&package.ecosystem) else {
-                continue;
-            };
-            let Some(versions) = inventory
-                .get(&ecosystem)
-                .and_then(|packages| packages.get(&package.name))
-            else {
-                continue;
-            };
-            let exact = affected.versions.into_iter().collect::<BTreeSet<_>>();
-            let ranges = affected
-                .ranges
-                .into_iter()
-                .filter_map(|range| {
-                    let parsed = VersionRange::parse(range);
-                    result.skipped_ranges += usize::from(parsed.is_none());
-                    parsed
-                })
-                .collect::<Vec<_>>();
+    for (ecosystem, packages) in &inventory {
+        for (name, versions) in packages {
+            result.skipped_ranges += catalogue
+                .affected(ecosystem.osv_name(), name)
+                .iter()
+                .filter(|(record, _)| !record.withdrawn)
+                .map(|(_, affected)| affected.skipped_ranges)
+                .sum::<usize>();
             for version in versions {
-                let name = (ecosystem, package.name.clone(), version.to_string());
-                if exact.contains(&name.2) {
-                    matches.insert(name, "explicit_version");
-                } else if ranges.iter().any(|range| range.contains(version)) {
-                    matches.entry(name).or_insert("semver_range");
+                for hit in catalogue.matches(ecosystem.osv_name(), name, version) {
+                    ensure!(result.matches.len() < 5_000, "too many dependency matches");
+                    result.matches.push(Match {
+                        ecosystem: ecosystem.osv_name(),
+                        package: name.clone(),
+                        version: version.to_string(),
+                        advisory: hit.record.id.clone(),
+                        aliases: hit.record.aliases.clone(),
+                        basis: hit.basis,
+                    });
                 }
             }
-        }
-        let aliases: Vec<_> = record
-            .aliases
-            .into_iter()
-            .filter(|id| valid_advisory_id(id))
-            .take(32)
-            .collect();
-        for ((ecosystem, package, version), basis) in matches {
-            ensure!(result.matches.len() < 5_000, "too many dependency matches");
-            result.matches.push(Match {
-                ecosystem: ecosystem.osv_name(),
-                package,
-                version,
-                advisory: record.id.clone(),
-                aliases: aliases.clone(),
-                basis,
-            });
         }
     }
     result.matches.sort_by(|a, b| {
