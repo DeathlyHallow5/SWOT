@@ -1,4 +1,4 @@
-// Types mirror crates/swot-core (model.rs, diff.rs) and the server's JSON.
+// Types mirror crates/adrenaline-core (model.rs, diff.rs) and the server's JSON.
 
 export type Severity = "info" | "low" | "medium" | "high" | "critical";
 export const SEVERITIES: Severity[] = ["critical", "high", "medium", "low", "info"];
@@ -244,7 +244,7 @@ export class ApiError extends Error {
   }
 }
 
-const TOKEN_KEY = "swot.token";
+const TOKEN_KEY = "adrenaline.token";
 
 export function getToken(): string | null {
   try {

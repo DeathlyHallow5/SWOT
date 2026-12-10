@@ -11,9 +11,9 @@ npm run build --prefix web
 npm run lint --prefix web
 ```
 
-For frontend development, run the API with `cargo run -p swot -- serve` and start the frontend with `npm run dev --prefix web`. The development server runs on port 3484 and forwards API calls to port 8484 by default. Set `SWOT_API` to change the upstream.
+For frontend development, run the API with `cargo run -p adrenaline -- serve` and start the frontend with `npm run dev --prefix web`. The development server runs on port 3484 and forwards API calls to port 8484 by default. Set `ADRENALINE_API` to change the upstream.
 
-For a release binary with the dashboard, build `web/out` before `cargo build --locked --release -p swot`. The Dockerfile performs both steps. Pushing a version tag matching `v*` triggers the release workflow and publishes archives with SHA-256 checksums. Versions with a suffix, such as `v3.0.0-alpha.1`, are marked as prereleases.
+For a release binary with the dashboard, build `web/out` before `cargo build --locked --release -p adrenaline`. The Dockerfile performs both steps. Pushing a version tag matching `v*` triggers the release workflow and publishes archives with SHA-256 checksums. Versions with a suffix, such as `v3.0.0-alpha.1`, are marked as prereleases.
 
 ## Offline assessment and optional AI
 
@@ -24,10 +24,10 @@ OpenAPI path-item references must be resolved before upload. The operation reads
 data without requesting paths or resolving references. Assessments live in the current page
 session and can be exported to HTML. See the [control fixture](labs/web-headers/README.md).
 
-Set `SWOT_AI_MODEL` to a model available on your Ollama server to enable on-demand AI notes.
-The optional `SWOT_AI_URL` is the full Ollama chat endpoint. It defaults to
-`http://127.0.0.1:11434/api/chat` for a native SWOT process. For Docker Compose, specify
-an endpoint reachable from the SWOT container and recreate the service. SWOT sends IDs,
+Set `ADRENALINE_AI_MODEL` to a model available on your Ollama server to enable on-demand AI notes.
+The optional `ADRENALINE_AI_URL` is the full Ollama chat endpoint. It defaults to
+`http://127.0.0.1:11434/api/chat` for a native Adrenaline process. For Docker Compose, specify
+an endpoint reachable from the Adrenaline container and recreate the service. Adrenaline sends IDs,
 rule identifiers, severity and coverage or change counts. It does not send routes, HTTP
 traffic, asset names or free-text evidence to the model. The same assessment works offline
 with AI turned off.
@@ -51,13 +51,13 @@ response was not checked again.
 The CI fixture calls the real CLI and verifies against paired control pages.
 
 ```sh
-cargo build --locked -p swot
+cargo build --locked -p adrenaline
 node --test labs/web-headers/server.test.mjs labs/web-headers/scanner.test.mjs
 ```
 
 ## Offline dependency audit
 
-Run `swot dependencies Cargo.lock --advisories advisories.json --json --fail-on-match`
+Run `adrenaline dependencies Cargo.lock --advisories advisories.json --json --fail-on-match`
 or open **Dependencies** in the dashboard. Supply a Cargo.lock, package-lock.json
 (v2 or v3), or CycloneDX JSON inventory and an OSV advisory object or array. The implementation uses
 only the supplied files. It does not update advisory data or contact registries.
@@ -74,7 +74,7 @@ package names. A version match applies to inventory and does not establish runti
 See the [OSV schema](https://ossf.github.io/osv-schema/#evaluation).
 
 For an observed HTTP response that is expected to be private, set `"private_response": true`
-in the observations JSON. SWOT can then report an explicit public cache directive or positive
+in the observations JSON. Adrenaline can then report an explicit public cache directive or positive
 shared TTL. A public response without that privacy expectation does not produce this finding.
 
 ## Advisory correlation
@@ -84,9 +84,9 @@ technology assets with a version (`nginx@1.18.0`, `jQuery@3.4.1`), maps the name
 packages and compares the version with locally supplied OSV records. It sends no traffic.
 
 ```sh
-swot advisories ./osv/ --json
-swot scan example.test --advisories ./osv/ --out scan.json
-swot serve --advisories ./osv/ --advisories extra.json --products products.toml
+adrenaline advisories ./osv/ --json
+adrenaline scan example.test --advisories ./osv/ --out scan.json
+adrenaline serve --advisories ./osv/ --advisories extra.json --products products.toml
 ```
 
 `--advisories` accepts OSV JSON files (an object or an array) and directories, whose `.json`
@@ -96,10 +96,10 @@ whose id was already loaded are ignored. Withdrawn records never match. Explicit
 their boundaries read as versions, approximating the ecosystem's ordering by semantic versioning.
 Fingerprinted versions are read leniently: `v2.4` becomes `2.4.0` and a fourth component is dropped.
 
-The built-in product map (`crates/swot-core/advisories/products.toml`) links technology names to
+The built-in product map (`crates/adrenaline-core/advisories/products.toml`) links technology names to
 packages in npm, PyPI, Packagist, Go and Maven. Pass `--products` with more `[[product]]` entries
-to extend it. Every technology is additionally looked up in the private ecosystem `SWOT`, so a
-record with `"package": {"ecosystem": "SWOT", "name": "nginx"}` matches the fingerprinted nginx
+to extend it. Every technology is additionally looked up in the private ecosystem `Adrenaline`, so a
+record with `"package": {"ecosystem": "Adrenaline", "name": "nginx"}` matches the fingerprinted nginx
 version directly. Use it for products that no public ecosystem tracks.
 
 Each match becomes a finding with the record id, the first CVE alias, the first CWE, the CVSS v3
@@ -115,13 +115,13 @@ a scan without loaded records leaves it as not rechecked. See the
 ## SARIF, CycloneDX and the webhook
 
 Every saved scan exports as **SARIF 2.1.0** and as a **CycloneDX 1.6** SBOM. Pass `--sarif PATH`
-and `--cyclonedx PATH` to `swot scan`, `--sarif PATH` to `swot diff`, or convert a snapshot later:
+and `--cyclonedx PATH` to `adrenaline scan`, `--sarif PATH` to `adrenaline diff`, or convert a snapshot later:
 
 ```sh
-swot export sarif scan.json --out scan.sarif
-swot export sarif new.json --baseline old.json --out changes.sarif
-swot export cyclonedx scan.json --out bom.cdx.json
-swot dependencies bom.cdx.json --advisories ./osv/records.json
+adrenaline export sarif scan.json --out scan.sarif
+adrenaline export sarif new.json --baseline old.json --out changes.sarif
+adrenaline export cyclonedx scan.json --out bom.cdx.json
+adrenaline dependencies bom.cdx.json --advisories ./osv/records.json
 ```
 
 In SARIF, one rule per rule identifier, one result per finding. Severity sets the level (`error`
@@ -131,7 +131,7 @@ for critical and high, `warning` for medium, `note` for low and info) and GitHub
 other assets. Evidence stays out of the log. With a baseline, results carry `baselineState`:
 `new`, `unchanged`, `absent` for resolved findings, and `unchanged` plus
 `properties.recheck = not_rechecked` for findings the newer scan could not recheck. The test suite
-validates the output against the bundled official schema (`crates/swot-core/schemas`).
+validates the output against the bundled official schema (`crates/adrenaline-core/schemas`).
 
 In CycloneDX, technologies become components with a PURL when the product map knows the package,
 web apps become services with their routes, `uses` edges become dependencies, and every finding
@@ -143,26 +143,26 @@ positive**, with the note as `detail`. The server applies stored reviews
 `GET /api/scans/{id}/export/sarif[?against=ID]`. The dashboard has both as download buttons on a
 saved scan.
 
-`swot serve --webhook https://hooks.example.test/swot --webhook-secret S` (or `SWOT_WEBHOOK_URL`
-and `SWOT_WEBHOOK_SECRET`) sends one POST after every finished scan that has new findings
+`adrenaline serve --webhook https://hooks.example.test/adrenaline --webhook-secret S` (or `ADRENALINE_WEBHOOK_URL`
+and `ADRENALINE_WEBHOOK_SECRET`) sends one POST after every finished scan that has new findings
 compared with the previous finished scan of the target, or any findings for a first scan. The body
 holds the scan metadata, severity counts, `against`, the counts of resolved and not-rechecked
 findings and `new_findings` with id, rule, module, severity and title. No evidence, detail or
-remediation text is sent. Headers: `X-SWOT-Event: scan.finished` and, with a secret,
-`X-SWOT-Signature: sha256=<hex HMAC-SHA256 of the raw body>`. Ten-second timeout, redirects not
+remediation text is sent. Headers: `X-ADRENALINE-Event: scan.finished` and, with a secret,
+`X-ADRENALINE-Signature: sha256=<hex HMAC-SHA256 of the raw body>`. Ten-second timeout, redirects not
 followed, no retries; failures are logged.
 
 ## Authenticated scanning
 
 A scan of an http(s) URL target can carry request headers, so the crawl sees what a signed-in
 client sees. Pass `--header "Name: value"` (repeatable) or `--headers-file headers.txt` with one
-`Name: value` per line and `#` comments to `swot scan`; the dashboard has an **Authentication
+`Name: value` per line and `#` comments to `adrenaline scan`; the dashboard has an **Authentication
 headers** field in the new-scan form, and `POST /api/scans` takes them as `headers`, an array of
 lines. Prefer the file and the form: command-line arguments are visible in the process list.
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$TOKEN" > headers.txt
-swot scan https://app.example.test/ --headers-file headers.txt --out scan.json
+adrenaline scan https://app.example.test/ --headers-file headers.txt --out scan.json
 ```
 
 The headers go only to the origin of the target URL, meaning the same scheme, host and port, and
@@ -187,13 +187,13 @@ appears in no output. Login forms, session refresh and JavaScript execution are 
 Every module declares an impact level. `passive` modules read third-party sources or the scan's
 own graph and send nothing to the target. `safe` modules send ordinary client traffic: TCP
 connects, GET requests to known paths, DNS lookups. `intrusive` modules could change state or
-trip defences and run only with consent: `swot scan --allow-intrusive`, or `swot serve
+trip defences and run only with consent: `adrenaline scan --allow-intrusive`, or `adrenaline serve
 --allow-intrusive` together with `allow_intrusive: true` in the scan request. Without consent an
 intrusive module is left out, and naming one in `--only` is an error. No built-in module is
 intrusive yet; the level exists so future checks join an existing consent model.
 
-`swot modules` and `GET /api/modules` list the level. A snapshot records `modules`, one entry per
-module that ran, with its phase, impact and whether it finished without an error. `swot diff` and
+`adrenaline modules` and `GET /api/modules` list the level. A snapshot records `modules`, one entry per
+module that ran, with its phase, impact and whether it finished without an error. `adrenaline diff` and
 the finding timeline treat a finding whose module did not run, or failed, as not rechecked.
 Snapshots without the list keep the previous per-module rules.
 
@@ -211,19 +211,19 @@ The headers module now also checks `Referrer-Policy` and `Permissions-Policy` on
 and the HTTP probe reports mixed content on HTTPS pages. Fingerprints read library versions from
 versioned CDN paths such as `/lodash@4.17.21/` or `/moment.js/2.29.4/`.
 
-Every finding has a stable rule identifier, read with `swot_core::rules::rule_of`: the HTTP
+Every finding has a stable rule identifier, read with `adrenaline_core::rules::rule_of`: the HTTP
 observation's rule, the finding's own `rule`, or a mapping from module and title for snapshots
-written before rules were stored. `swot diff` and finding timelines key on it, so a reworded title
+written before rules were stored. `adrenaline diff` and finding timelines key on it, so a reworded title
 does not become a new finding. Add a rule to any new finding with `Finding::rule`.
 
 ## Sitemap, response contracts and rechecks
 
-For an explicit crawl origin, SWOT reads `/sitemap.xml` as a URL-set within the existing request
+For an explicit crawl origin, Adrenaline reads `/sitemap.xml` as a URL-set within the existing request
 and time budget. Same-origin sitemap entries and HTML links share the route queue. The dashboard
 and HTML export identify how each route was discovered. Sitemap indexes, remote sitemaps and
 queries are outside this version's coverage.
 
-On a saved scan, load OpenAPI JSON in **Assessment**. SWOT compares an observed Content-Type
+On a saved scan, load OpenAPI JSON in **Assessment**. Adrenaline compares an observed Content-Type
 against the response for that status in the matching operation. It supports exact status codes,
 status classes and default responses, and ignores Content-Type parameters such as charset.
 Unresolved response references and responses without a usable observed media type are skipped.
@@ -249,7 +249,7 @@ without rule outcomes still show their available route coverage.
 
 ## Manual finding review
 
-Open a finding in a saved scan and choose a review status or leave a note. SWOT stores
+Open a finding in a saved scan and choose a review status or leave a note. Adrenaline stores
 manual review in SQLite under the stable finding identifier, so the same note is visible
 in past and future occurrences of that finding. Filter saved scan findings by manual review status. The scanner's observations, evidence,
 severity and automatic recheck history are independent of this review. A stale edit from
@@ -257,21 +257,21 @@ another tab is rejected, and the card can reload the latest saved review.
 
 ## CI coverage gate
 
-Use `swot coverage scan.json --json` to report coverage from a saved scan without sending
+Use `adrenaline coverage scan.json --json` to report coverage from a saved scan without sending
 requests. Add `--openapi spec.json` to use declared OpenAPI operations as the denominator.
 Without a contract, coverage is measured against known routes.
 
 ```sh
-swot coverage scan.json --openapi spec.json --min-percent 95 --require 'GET /health' --json
+adrenaline coverage scan.json --openapi spec.json --min-percent 95 --require 'GET /health' --json
 ```
 
 A configured gate exits with code 2 if the minimum is not met, a required route was not
 checked, or the snapshot cannot establish that the scan finished. A percentage gate requires
-a nonempty denominator. Use the exact route reported by SWOT for `--require`, including a
+a nonempty denominator. Use the exact route reported by Adrenaline for `--require`, including a
 declared template such as `GET /items/{id}` when the report groups observations under it.
 The JSON report includes the schema version, scope, counts, route details, missing requirements,
 and gate result. Only the current snapshot and locally supplied specification are needed.
 
 New snapshots record whether the scan reached the end. In the diff of an incomplete run,
 missing findings remain unverified and missing assets are excluded from the removal list.
-`swot diff --fail-on` fails an incomplete run with exit code 2.
+`adrenaline diff --fail-on` fails an incomplete run with exit code 2.

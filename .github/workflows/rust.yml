@@ -20,7 +20,7 @@ jobs:
         with:
           node-version: '24'
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --locked -p swot
+      - run: cargo build --locked -p adrenaline
       - run: node --test labs/web-headers/server.test.mjs labs/web-headers/scanner.test.mjs
 
   web:

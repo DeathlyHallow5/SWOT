@@ -88,7 +88,7 @@ export function renderReport(scan: ScanRow, snapshot: Snapshot, lang: Lang, t: (
 }
 
 export function downloadReport(scan: ScanRow, snapshot: Snapshot, lang: Lang, t: (key: Key) => string, assessmentResult?: AssessmentResponse) {
-  downloadFile(`swot-report-${scan.id}.html`, "text/html;charset=utf-8", renderReport(scan, snapshot, lang, t, assessmentResult));
+  downloadFile(`adrenaline-report-${scan.id}.html`, "text/html;charset=utf-8", renderReport(scan, snapshot, lang, t, assessmentResult));
 }
 
 export function downloadFile(name: string, type: string, content: string) {

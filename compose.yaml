@@ -1,17 +1,17 @@
 services:
-  swot:
+  adrenaline:
     build: .
     ports:
-      - "127.0.0.1:${SWOT_WEB_PORT:-8484}:8484"
+      - "127.0.0.1:${ADRENALINE_WEB_PORT:-8484}:8484"
     environment:
-      SWOT_TOKEN: "${SWOT_TOKEN:?Set SWOT_TOKEN in .env or the shell}"
-      SWOT_SHODAN_KEY: "${SWOT_SHODAN_KEY:-}"
-      SWOT_CENSYS_KEY: "${SWOT_CENSYS_KEY:-}"
-      SWOT_VIRUSTOTAL_KEY: "${SWOT_VIRUSTOTAL_KEY:-}"
-      SWOT_SECURITYTRAILS_KEY: "${SWOT_SECURITYTRAILS_KEY:-}"
-      SWOT_AI_MODEL: "${SWOT_AI_MODEL:-}"
-      SWOT_AI_URL: "${SWOT_AI_URL:-}"
+      ADRENALINE_TOKEN: "${ADRENALINE_TOKEN:?Set ADRENALINE_TOKEN in .env or the shell}"
+      ADRENALINE_SHODAN_KEY: "${ADRENALINE_SHODAN_KEY:-}"
+      ADRENALINE_CENSYS_KEY: "${ADRENALINE_CENSYS_KEY:-}"
+      ADRENALINE_VIRUSTOTAL_KEY: "${ADRENALINE_VIRUSTOTAL_KEY:-}"
+      ADRENALINE_SECURITYTRAILS_KEY: "${ADRENALINE_SECURITYTRAILS_KEY:-}"
+      ADRENALINE_AI_MODEL: "${ADRENALINE_AI_MODEL:-}"
+      ADRENALINE_AI_URL: "${ADRENALINE_AI_URL:-}"
     volumes:
-      - swot-data:/data
+      - adrenaline-data:/data
 volumes:
-  swot-data:
+  adrenaline-data:

@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-/* SWOT dashboard. Dark by default, light follows the system. One signal colour (SWOT green) for
+/* Adrenaline dashboard. Dark by default, light follows the system. One signal colour (Adrenaline green) for
    live state and primary actions; severity has its own scale and never reuses the signal. */
 :root {
   color-scheme: dark;

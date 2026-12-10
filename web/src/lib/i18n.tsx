@@ -11,7 +11,7 @@ const en = {
   "nav.dependencies": "Dependencies",
   "nav.newScan": "New scan",
   "hero.title": "Attack surface, mapped.",
-  "hero.sub": "Point SWOT at a domain, IP or URL you are allowed to test. It finds what is exposed, shows how it connects and tells you what changed since last time.",
+  "hero.sub": "Point Adrenaline at a domain, IP or URL you are allowed to test. It finds what is exposed, shows how it connects and tells you what changed since last time.",
   "hero.targets": "Targets",
   "hero.scans": "Scans",
   "hero.open": "Open findings",
@@ -47,7 +47,7 @@ const en = {
   "scan.rescan": "Scan again",
   "scan.delete": "Delete",
   "report.download": "Download HTML report",
-  "report.title": "SWOT scan report",
+  "report.title": "Adrenaline scan report",
   "report.period": "Scan period",
   "report.empty": "No findings in this scan.",
   "triage.title": "Review",
@@ -113,7 +113,7 @@ const en = {
   "assessment.observations": "Observed responses (JSON)",
   "assessment.run": "Assess coverage",
   "assessment.ai": "Generate AI notes",
-  "assessment.aiDisabled": "Set SWOT_AI_MODEL on the SWOT server to enable AI.",
+  "assessment.aiDisabled": "Set ADRENALINE_AI_MODEL on the Adrenaline server to enable AI.",
   "assessment.aiNotes": "AI assessment",
   "assessment.noNotes": "The model returned no notes with valid references.",
   "assessment.coverage": "Declared operations checked",
@@ -186,9 +186,10 @@ const en = {
   "settings.token": "Access token",
   "settings.tokenSub": "Needed when the server runs with --token.",
   "error.unauthorized": "This server needs an access token. Add it in Settings.",
-  "error.offline": "Cannot reach the SWOT server.",
+  "error.offline": "Cannot reach the Adrenaline server.",
   "common.close": "Close",
   "footer.credit": "Interface inspired by Attack Surface Intelligence by Vardagenkali.",
+  "footer.origin": "grew out of SWOT",
 };
 export type Key = keyof typeof en;
 
@@ -198,7 +199,7 @@ const ru: Record<Key, string> = {
   "nav.dependencies": "Зависимости",
   "nav.newScan": "Новый скан",
   "hero.title": "Поверхность атаки на карте.",
-  "hero.sub": "Укажите домен, IP или URL, который вам разрешено тестировать. SWOT найдёт, что торчит наружу, покажет связи и что изменилось с прошлого раза.",
+  "hero.sub": "Укажите домен, IP или URL, который вам разрешено тестировать. Adrenaline найдёт, что торчит наружу, покажет связи и что изменилось с прошлого раза.",
   "hero.targets": "Цели",
   "hero.scans": "Сканы",
   "hero.open": "Находки",
@@ -234,7 +235,7 @@ const ru: Record<Key, string> = {
   "scan.rescan": "Повторить",
   "scan.delete": "Удалить",
   "report.download": "Скачать HTML-отчёт",
-  "report.title": "Отчёт SWOT",
+  "report.title": "Отчёт Adrenaline",
   "report.period": "Время сканирования",
   "report.empty": "В этом скане нет находок.",
   "triage.title": "Разбор находки",
@@ -300,7 +301,7 @@ const ru: Record<Key, string> = {
   "assessment.observations": "Наблюдаемые ответы (JSON)",
   "assessment.run": "Оценить покрытие",
   "assessment.ai": "Сгенерировать AI-оценку",
-  "assessment.aiDisabled": "Чтобы включить AI, задайте SWOT_AI_MODEL на сервере SWOT.",
+  "assessment.aiDisabled": "Чтобы включить AI, задайте ADRENALINE_AI_MODEL на сервере Adrenaline.",
   "assessment.aiNotes": "AI-оценка",
   "assessment.noNotes": "Модель не вернула выводов с корректными ссылками.",
   "assessment.coverage": "Проверено объявленных операций",
@@ -373,9 +374,10 @@ const ru: Record<Key, string> = {
   "settings.token": "Токен доступа",
   "settings.tokenSub": "Нужен, если сервер запущен с --token.",
   "error.unauthorized": "Серверу нужен токен доступа. Укажите его в настройках.",
-  "error.offline": "Сервер SWOT недоступен.",
+  "error.offline": "Сервер Adrenaline недоступен.",
   "common.close": "Закрыть",
   "footer.credit": "Интерфейс вдохновлён Attack Surface Intelligence от Vardagenkali.",
+  "footer.origin": "вырос из проекта SWOT",
 };
 
 const pl: Record<Key, string> = {
@@ -384,7 +386,7 @@ const pl: Record<Key, string> = {
   "nav.dependencies": "Zależności",
   "nav.newScan": "Nowy skan",
   "hero.title": "Powierzchnia ataku na mapie.",
-  "hero.sub": "Wskaż domenę, IP lub URL, który masz prawo testować. SWOT znajdzie to, co wystaje na zewnątrz, pokaże powiązania i to, co zmieniło się od ostatniego razu.",
+  "hero.sub": "Wskaż domenę, IP lub URL, który masz prawo testować. Adrenaline znajdzie to, co wystaje na zewnątrz, pokaże powiązania i to, co zmieniło się od ostatniego razu.",
   "hero.targets": "Cele",
   "hero.scans": "Skany",
   "hero.open": "Ustalenia",
@@ -420,7 +422,7 @@ const pl: Record<Key, string> = {
   "scan.rescan": "Skanuj ponownie",
   "scan.delete": "Usuń",
   "report.download": "Pobierz raport HTML",
-  "report.title": "Raport skanowania SWOT",
+  "report.title": "Raport skanowania Adrenaline",
   "report.period": "Czas skanowania",
   "report.empty": "Skan nie zawiera ustaleń.",
   "triage.title": "Weryfikacja",
@@ -486,7 +488,7 @@ const pl: Record<Key, string> = {
   "assessment.observations": "Zaobserwowane odpowiedzi (JSON)",
   "assessment.run": "Oceń pokrycie",
   "assessment.ai": "Wygeneruj ocenę AI",
-  "assessment.aiDisabled": "Aby włączyć AI, ustaw SWOT_AI_MODEL na serwerze SWOT.",
+  "assessment.aiDisabled": "Aby włączyć AI, ustaw ADRENALINE_AI_MODEL na serwerze Adrenaline.",
   "assessment.aiNotes": "Ocena AI",
   "assessment.noNotes": "Model nie zwrócił uwag z poprawnymi odwołaniami.",
   "assessment.coverage": "Sprawdzone zadeklarowane operacje",
@@ -559,9 +561,10 @@ const pl: Record<Key, string> = {
   "settings.token": "Token dostępu",
   "settings.tokenSub": "Potrzebny, gdy serwer działa z --token.",
   "error.unauthorized": "Ten serwer wymaga tokenu dostępu. Dodaj go w ustawieniach.",
-  "error.offline": "Brak połączenia z serwerem SWOT.",
+  "error.offline": "Brak połączenia z serwerem Adrenaline.",
   "common.close": "Zamknij",
   "footer.credit": "Interfejs inspirowany Attack Surface Intelligence autorstwa Vardagenkali.",
+  "footer.origin": "wyrósł ze SWOT",
 };
 
 const DICT: Record<Lang, Record<Key, string>> = { en, ru, pl };
@@ -579,7 +582,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let saved: string | null = null;
     try {
-      saved = localStorage.getItem("swot.lang");
+      saved = localStorage.getItem("adrenaline.lang");
     } catch {
       /* ignore */
     }
@@ -592,7 +595,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   const setLang = useCallback((l: Lang) => {
     setLangState(l);
     try {
-      localStorage.setItem("swot.lang", l);
+      localStorage.setItem("adrenaline.lang", l);
     } catch {
       /* ignore */
     }

@@ -74,7 +74,7 @@ export function DependencyAuditPanel() {
               ))}
             </ul>
           ) : <p className="text-sm text-ink-3">{t("dependencies.noMatches")}</p>}
-          <button type="button" onClick={() => downloadFile("swot-dependencies.json", "application/json", JSON.stringify(result, null, 2))} className="rounded-lg border border-line-strong px-3 py-2 text-sm">
+          <button type="button" onClick={() => downloadFile("adrenaline-dependencies.json", "application/json", JSON.stringify(result, null, 2))} className="rounded-lg border border-line-strong px-3 py-2 text-sm">
             {t("dependencies.download")}
           </button>
         </>

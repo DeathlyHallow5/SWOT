@@ -26,7 +26,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         <div className="mx-auto flex min-h-14 max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2 sm:gap-x-6 sm:px-6">
           <Link href="/" className="flex items-center gap-2 font-extrabold tracking-tight">
             <Logo />
-            <span className="text-lg">SWOT</span>
+            <span className="text-lg">Adrenaline</span>
             <span className="num hidden rounded border border-line px-1.5 text-[11px] font-medium text-ink-3 sm:inline">3.0 α</span>
           </Link>
           <nav className="order-last flex w-full flex-wrap items-center gap-1 text-sm font-semibold sm:order-none sm:w-auto">
@@ -57,7 +57,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
       <main className="flex-1">{children}</main>
       <footer className="border-t border-line">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-4 text-xs text-ink-3 sm:px-6">
-          <span>SWOT · GPL-3.0</span>
+          <span>Adrenaline · GPL-3.0 · {t("footer.origin")}</span>
           <a className="hover:text-ink-2" href="https://github.com/Vardagenkali/hacknation" target="_blank" rel="noreferrer">
             {t("footer.credit")}
           </a>

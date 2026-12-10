@@ -20,7 +20,7 @@ const apiCases = {
 
 const spec = {
   openapi: "3.0.3",
-  info: { title: "SWOT header fixture", version: "1.0.0" },
+  info: { title: "Adrenaline header fixture", version: "1.0.0" },
   paths: Object.fromEntries(Object.keys(apiCases).map((path) => [
     path,
     { get: { responses: { 200: { description: "Synthetic response" } } } },
@@ -30,7 +30,7 @@ const spec = {
 const fixtureJson = JSON.stringify({ fixture: true, message: "Synthetic data only" });
 
 // Synthetic bearer token for the protected route. Override with FIXTURE_TOKEN; never reuse it elsewhere.
-export const token = process.env.FIXTURE_TOKEN ?? "swot-fixture-token";
+export const token = process.env.FIXTURE_TOKEN ?? "adrenaline-fixture-token";
 
 export const fixture = createServer((request, response) => {
   // Match literal fixture routes. Unrecognized request targets get a 404.
@@ -44,7 +44,7 @@ export const fixture = createServer((request, response) => {
     const list = links.map((url) => `<li><a href="${url}">${url}</a></li>`).join("");
     // The script reference is a fingerprint for the advisories fixture; the file itself is not served.
     response.writeHead(200, { ...controls, "Content-Type": "text/html; charset=utf-8" })
-      .end(`<!doctype html><html lang="en"><title>SWOT test fixture</title><script src="/static/jquery-3.4.1.min.js"></script><h1>SWOT test fixture</h1><ul>${list}</ul></html>`);
+      .end(`<!doctype html><html lang="en"><title>Adrenaline test fixture</title><script src="/static/jquery-3.4.1.min.js"></script><h1>Adrenaline test fixture</h1><ul>${list}</ul></html>`);
   } else if (Object.hasOwn(cases, path)) {
     const [title, headers] = cases[path];
     response.writeHead(200, { ...headers, "Content-Type": "text/html; charset=utf-8" })
@@ -65,7 +65,7 @@ export const fixture = createServer((request, response) => {
   } else if (path === "/.well-known/security.txt") {
     // Synthetic file: a Contact but no Expires, so one informational finding is expected.
     response.writeHead(200, { ...controls, "Content-Type": "text/plain; charset=utf-8" })
-      .end("# SWOT fixture\nContact: mailto:security@example.test\n");
+      .end("# Adrenaline fixture\nContact: mailto:security@example.test\n");
   } else if (path === "/openapi.json") {
     response.writeHead(200, { ...controls, "Content-Type": "application/json" }).end(JSON.stringify(spec));
   } else {

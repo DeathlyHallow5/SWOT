@@ -10,10 +10,10 @@ import { promisify } from "node:util";
 import { fixture, token } from "./server.mjs";
 
 const exec = promisify(execFile);
-const binary = resolve(process.env.SWOT_TEST_BIN ?? "target/debug/swot");
+const binary = resolve(process.env.ADRENALINE_TEST_BIN ?? "target/debug/adrenaline");
 
-test("SWOT crawls the fixture and does not resolve findings it could not recheck", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "swot-crawl-"));
+test("Adrenaline crawls the fixture and does not resolve findings it could not recheck", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "adrenaline-crawl-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   fixture.listen(0, "127.0.0.1");
   t.after(() => new Promise((close) => fixture.close(close)));
@@ -100,7 +100,7 @@ test("SWOT crawls the fixture and does not resolve findings it could not recheck
 });
 
 test("an authenticated scan covers the protected route and keeps the secret out of every output", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "swot-auth-"));
+  const directory = await mkdtemp(join(tmpdir(), "adrenaline-auth-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const seen = [];
   fixture.on("request", (request) => seen.push([request.url, request.headers.authorization]));
@@ -146,7 +146,7 @@ test("an authenticated scan covers the protected route and keeps the secret out 
 });
 
 test("exports are valid SARIF and a CycloneDX inventory the dependency audit accepts", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "swot-export-"));
+  const directory = await mkdtemp(join(tmpdir(), "adrenaline-export-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   fixture.listen(0, "127.0.0.1");
   t.after(() => new Promise((close) => fixture.close(close)));
@@ -202,7 +202,7 @@ test("exports are valid SARIF and a CycloneDX inventory the dependency audit acc
 });
 
 test("the advisories module correlates fingerprinted versions with local OSV records", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "swot-advisories-"));
+  const directory = await mkdtemp(join(tmpdir(), "adrenaline-advisories-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   fixture.listen(0, "127.0.0.1");
   t.after(() => new Promise((close) => fixture.close(close)));
@@ -213,7 +213,7 @@ test("the advisories module correlates fingerprinted versions with local OSV rec
   const summary = JSON.parse((await exec(binary, ["advisories", records, "--json"])).stdout);
   assert.equal(summary.records, 4);
   assert.equal(summary.withdrawn, 1);
-  assert.deepEqual(summary.ecosystems, ["SWOT", "npm"]);
+  assert.deepEqual(summary.ecosystems, ["Adrenaline", "npm"]);
   assert.deepEqual(summary.covered_products, ["jquery"]);
 
   const snapshot = join(directory, "scan.json");
@@ -223,16 +223,16 @@ test("the advisories module correlates fingerprinted versions with local OSV rec
   assert.equal(jquery.attrs.advisories_checked, true);
   assert.equal(jquery.attrs.advisories, 2);
   const findings = result.findings.filter((finding) => finding.module === "advisories");
-  assert.deepEqual(findings.map((finding) => finding.classification.reference).sort(), ["SWOT-FIXTURE-0001", "SWOT-FIXTURE-0002"]);
+  assert.deepEqual(findings.map((finding) => finding.classification.reference).sort(), ["ADRENALINE-FIXTURE-0001", "ADRENALINE-FIXTURE-0002"]);
   assert.ok(findings.every((finding) => finding.confidence === "tentative" && finding.asset === "technology:jQuery@3.4.1"));
-  const mapped = findings.find((finding) => finding.classification.reference === "SWOT-FIXTURE-0001");
+  const mapped = findings.find((finding) => finding.classification.reference === "ADRENALINE-FIXTURE-0001");
   assert.equal(mapped.severity, "medium");
   assert.equal(mapped.classification.cve, "CVE-0000-0001");
   assert.equal(mapped.classification.cwe, "CWE-79");
-  assert.equal(mapped.classification.url, "https://example.test/advisories/SWOT-FIXTURE-0001");
+  assert.equal(mapped.classification.url, "https://example.test/advisories/ADRENALINE-FIXTURE-0001");
   assert.equal(mapped.remediation, "Upgrade jQuery to 3.5.0 or later.");
-  assert.ok(!JSON.stringify(result).includes("SWOT-FIXTURE-0003"));
-  assert.ok(!JSON.stringify(result).includes("SWOT-FIXTURE-0004"));
+  assert.ok(!JSON.stringify(result).includes("ADRENALINE-FIXTURE-0003"));
+  assert.ok(!JSON.stringify(result).includes("ADRENALINE-FIXTURE-0004"));
 
   const unchecked = join(directory, "unchecked.json");
   await exec(binary, ["scan", url, "--allow-private", "--only", "seed,http", "--skip", "ports", "--out", unchecked], { timeout: 30000 });
@@ -249,7 +249,7 @@ test("the advisories module correlates fingerprinted versions with local OSV rec
 });
 
 test("route coverage records unavailable responses and never follows a redirect to another origin", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "swot-crawl-boundary-"));
+  const directory = await mkdtemp(join(tmpdir(), "adrenaline-crawl-boundary-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   let otherRequests = 0;
   const other = createServer((_, response) => {

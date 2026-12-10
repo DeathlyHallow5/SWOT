@@ -1,12 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/swot-core", "crates/swot"]
+members = ["crates/adrenaline-core", "crates/adrenaline"]
 
 [workspace.package]
-version = "3.0.0-alpha.1"
+version = "1.0.0-alpha.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/DeathlyHallow5/SWOT"
+repository = "https://github.com/DeathlyHallow5/adrenaline"
 rust-version = "1.85"
 
 [workspace.dependencies]

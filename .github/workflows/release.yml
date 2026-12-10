@@ -31,19 +31,19 @@ jobs:
         run: npm ci
       - working-directory: web
         run: npm run build
-      - run: cargo build --locked --release -p swot
+      - run: cargo build --locked --release -p adrenaline
       - if: runner.os != 'Windows'
         run: |
-          target/release/swot --version
-          tar -czf swot-${{ matrix.name }}.tar.gz -C target/release swot
+          target/release/adrenaline --version
+          tar -czf adrenaline-${{ matrix.name }}.tar.gz -C target/release adrenaline
       - if: runner.os == 'Windows'
         run: |
-          ./target/release/swot.exe --version
-          Compress-Archive -Path target/release/swot.exe -DestinationPath swot-${{ matrix.name }}.zip
+          ./target/release/adrenaline.exe --version
+          Compress-Archive -Path target/release/adrenaline.exe -DestinationPath adrenaline-${{ matrix.name }}.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: swot-${{ matrix.name }}
-          path: swot-${{ matrix.name }}.*
+          name: adrenaline-${{ matrix.name }}
+          path: adrenaline-${{ matrix.name }}.*
           if-no-files-found: error
 
   publish:
@@ -61,7 +61,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           cd dist
-          sha256sum swot-* > SHA256SUMS
+          sha256sum adrenaline-* > SHA256SUMS
           args=()
           [[ "$GITHUB_REF_NAME" != *-* ]] || args+=(--prerelease)
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "${args[@]}" swot-* SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "${args[@]}" adrenaline-* SHA256SUMS
