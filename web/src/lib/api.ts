@@ -84,6 +84,8 @@ export interface RouteCoverage {
   status?: number;
   reason?: string;
   source?: string;
+  /** The response was obtained with the scan's credentials. */
+  authenticated?: boolean;
   checks?: RuleCheck[];
 }
 
@@ -140,6 +142,16 @@ export interface ScanOptions {
   rate?: number;
   only?: string[];
   skip?: string[];
+  /** `Name: value` request headers for the target URL's origin. Sent on start, never returned. */
+  headers?: string[];
+  /** Names of the headers a stored scan authenticated with; the server fills it in. */
+  auth_headers?: string[];
+}
+
+/** How a snapshot authenticated: the origin and header names, never values. */
+export interface Authentication {
+  origin: string;
+  headers: string[];
 }
 
 export interface ScanRow {
@@ -159,6 +171,7 @@ export interface Snapshot {
   finished: string;
   completed?: boolean;
   modules?: ModuleRecord[];
+  authentication?: Authentication;
   assets: Asset[];
   edges: Edge[];
   findings: Finding[];

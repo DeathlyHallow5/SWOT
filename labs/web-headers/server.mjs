@@ -29,6 +29,9 @@ const spec = {
 
 const fixtureJson = JSON.stringify({ fixture: true, message: "Synthetic data only" });
 
+// Synthetic bearer token for the protected route. Override with FIXTURE_TOKEN; never reuse it elsewhere.
+export const token = process.env.FIXTURE_TOKEN ?? "swot-fixture-token";
+
 export const fixture = createServer((request, response) => {
   // Match literal fixture routes. Unrecognized request targets get a 404.
   const path = request.url.split("?", 1)[0];
@@ -37,7 +40,7 @@ export const fixture = createServer((request, response) => {
     return;
   }
   if (path === "/") {
-    const links = [...Object.keys(cases), ...Object.keys(apiCases), "/openapi.json"];
+    const links = [...Object.keys(cases), ...Object.keys(apiCases), "/openapi.json", "/account"];
     const list = links.map((url) => `<li><a href="${url}">${url}</a></li>`).join("");
     // The script reference is a fingerprint for the advisories fixture; the file itself is not served.
     response.writeHead(200, { ...controls, "Content-Type": "text/html; charset=utf-8" })
@@ -49,6 +52,16 @@ export const fixture = createServer((request, response) => {
   } else if (Object.hasOwn(apiCases, path)) {
     response.writeHead(200, { ...controls, "Cache-Control": apiCases[path], "Content-Type": "application/json" })
       .end(fixtureJson);
+  } else if (path === "/account") {
+    // Protected page: a 401 without the token, a page without Content-Security-Policy with it.
+    if (request.headers.authorization !== `Bearer ${token}`) {
+      response.writeHead(401, { ...controls, "WWW-Authenticate": 'Bearer realm="fixture"', "Content-Type": "text/plain; charset=utf-8" })
+        .end("Authentication required");
+      return;
+    }
+    const { "Content-Security-Policy": _csp, ...withoutCsp } = controls;
+    response.writeHead(200, { ...withoutCsp, "Cache-Control": "private, no-store", "Content-Type": "text/html; charset=utf-8" })
+      .end('<!doctype html><html lang="en"><title>Account</title><h1>Synthetic account page</h1><a href="/">Home</a></html>');
   } else if (path === "/.well-known/security.txt") {
     // Synthetic file: a Contact but no Expires, so one informational finding is expected.
     response.writeHead(200, { ...controls, "Content-Type": "text/plain; charset=utf-8" })

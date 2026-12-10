@@ -6,6 +6,7 @@
 //! inventory with local advisory records. Every report goes through the scope
 //! guard and is de-duplicated before it reaches the graph and the event stream.
 
+use crate::auth::Credentials;
 use crate::model::{Asset, AssetKind, Edge, Event, Finding};
 use crate::rate::{Cancelled, RateLimiter};
 use crate::scope::Scope;
@@ -108,6 +109,8 @@ pub struct Ctx {
     pub scope: Arc<Scope>,
     pub rate: Arc<RateLimiter>,
     pub keys: Arc<BTreeMap<String, String>>,
+    /// Request headers for the explicit URL target's origin; see [`Ctx::credentials_for`].
+    credentials: Option<Arc<Credentials>>,
     graph: Arc<RwLock<Graph>>,
     events: mpsc::UnboundedSender<Event>,
 }
@@ -124,9 +127,41 @@ impl Ctx {
             scope,
             rate,
             keys: Arc::new(keys),
+            credentials: None,
             graph: Arc::default(),
             events,
         }
+    }
+
+    /// Send `credentials` with requests to the origin of the target's start URL. Without a start
+    /// URL there is no authenticated origin and the credentials are dropped.
+    pub fn with_credentials(mut self, credentials: Option<Credentials>) -> Self {
+        self.credentials = credentials
+            .filter(|_| self.authenticated_origin().is_some())
+            .map(Arc::new);
+        self
+    }
+
+    /// Origin of the explicit URL target (`https://app.example.com:8443`): the only origin that
+    /// receives credentials.
+    pub fn authenticated_origin(&self) -> Option<String> {
+        self.scope
+            .target()
+            .web_start
+            .as_deref()
+            .and_then(|start| url::Url::parse(start).ok())
+            .map(|start| start.origin().ascii_serialization())
+    }
+
+    /// Credentials to send to `origin`: only for the start URL's origin, never anywhere else.
+    pub fn credentials_for(&self, origin: &str) -> Option<&Credentials> {
+        let credentials = self.credentials.as_deref()?;
+        (self.authenticated_origin().as_deref() == Some(origin)).then_some(credentials)
+    }
+
+    /// Header names of the scan's credentials, for the snapshot record.
+    pub fn credential_names(&self) -> Option<Vec<String>> {
+        self.credentials.as_ref().map(|c| c.names())
     }
 
     /// The same scan, reporting as `module`.

@@ -10,6 +10,7 @@ import { type Key, useFormat, useI18n } from "@/lib/i18n";
 import { apply, emptyState, fromSnapshot, type ScanState } from "@/lib/scan-state";
 import { useData } from "@/lib/use-data";
 import { Assets } from "@/components/Assets";
+import { AuthHeaders, authHeaders } from "@/components/NewScan";
 import { ScanAssessment } from "@/components/Assessment";
 import { Changes } from "@/components/Changes";
 import { ErrorNote } from "@/components/ErrorNote";
@@ -38,6 +39,7 @@ function ScanView() {
   const [selectedFinding, setSelectedFinding] = useState<number>();
   const [assessmentOpened, setAssessmentOpened] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+  const [rescanAuth, setRescanAuth] = useState<string>();
   const buffer = useRef<Stamped[]>([]);
 
   // Finished scans load their snapshot; running ones follow the event stream.
@@ -93,10 +95,19 @@ function ScanView() {
   const doneMods = [...state.modules.values()].filter((m) => m.state !== "running").length;
   const total = state.progress.total || state.modules.size;
 
+  const wasAuthenticated = (row?.options.auth_headers?.length ?? 0) > 0;
   async function rescan() {
     if (!row) return;
-    const r = await api.start(row.options).catch((e: Error) => (setError(e), null));
+    // Header values are never stored, so an authenticated scan asks for them again first.
+    if (wasAuthenticated && rescanAuth === undefined) {
+      setRescanAuth("");
+      return;
+    }
+    const headers = authHeaders(rescanAuth ?? "");
+    const { auth_headers: _previous, ...options } = row.options;
+    const r = await api.start({ ...options, ...(headers.length ? { headers } : {}) }).catch((e: Error) => (setError(e), null));
     if (r) {
+      setRescanAuth(undefined);
       setTab("changes");
       router.push(`/scan/?id=${r.id}&against=${row.id}`);
     }
@@ -124,6 +135,7 @@ function ScanView() {
               {row && (
                 <p className="num mt-2 text-sm text-ink-2">
                   {f.date(row.started)} · {f.duration(row.started, row.finished)} · {row.options.rate ?? 20} req/s
+                  {wasAuthenticated && <span className="ml-2 rounded border border-line px-1.5 py-0.5 text-xs text-ink-3">{t("scan.authenticated")} · {row.options.auth_headers!.join(", ")}</span>}
                 </p>
               )}
             </div>
@@ -151,6 +163,27 @@ function ScanView() {
               )}
             </div>
           </div>
+
+          {rescanAuth !== undefined && row && (
+            <form
+              className="mt-5 max-w-2xl rounded-xl border border-line bg-surface p-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void rescan();
+              }}
+            >
+              <p className="text-sm text-ink-2">{t("scan.rescanAuth")}</p>
+              <AuthHeaders id="rescan-auth" value={rescanAuth} onChange={setRescanAuth} />
+              <div className="mt-3 flex gap-2">
+                <button type="submit" className="inline-flex h-9 items-center gap-2 rounded-lg bg-signal px-3 text-sm font-bold text-signal-ink">
+                  <RotateCw size={14} /> {t("scan.rescan")}
+                </button>
+                <button type="button" onClick={() => setRescanAuth(undefined)} className="inline-flex h-9 items-center rounded-lg border border-line-strong px-3 text-sm font-semibold text-ink-2">
+                  {t("scan.cancel")}
+                </button>
+              </div>
+            </form>
+          )}
 
           {running && total > 0 && (
             <div className="mt-5">

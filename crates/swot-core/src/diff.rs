@@ -25,6 +25,9 @@ pub struct Snapshot {
     /// was recorded, which then fall back to per-module recheck rules.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<ModuleRecord>,
+    /// The origin that received credentials and the header names sent, never their values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authentication: Option<crate::auth::Authentication>,
     pub assets: Vec<Asset>,
     pub edges: Vec<Edge>,
     pub findings: Vec<Finding>,
@@ -52,6 +55,7 @@ impl Snapshot {
             finished,
             completed: None,
             modules: Vec::new(),
+            authentication: None,
             assets: g.assets.values().cloned().collect(),
             edges,
             findings,
@@ -276,6 +280,7 @@ mod tests {
             finished: now,
             completed: None,
             modules: vec![],
+            authentication: None,
             assets,
             edges: vec![],
             findings,

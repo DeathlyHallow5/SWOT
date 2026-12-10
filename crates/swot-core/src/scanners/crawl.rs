@@ -1,6 +1,7 @@
 //! Bounded, read-only navigation of an explicitly selected HTTP origin.
 
 use super::http::{self, Probe};
+use crate::auth::Credentials;
 use crate::model::{Asset, AssetKind, Finding, Observation, Severity, asset_id};
 use crate::module::Ctx;
 use scraper::{Html, Selector};
@@ -67,21 +68,35 @@ fn sitemap_links(origin: &Url, body: &str) -> Vec<Url> {
         .collect()
 }
 
+/// Where recorded routes belong: the web app asset and whether requests carried credentials.
+struct Routes<'a> {
+    ctx: &'a Ctx,
+    app: &'a str,
+    authenticated: bool,
+}
+
 fn record(
-    ctx: &Ctx,
-    app: &str,
+    routes: &Routes<'_>,
     url: &Url,
     source: &str,
     state: &str,
     reason: &str,
     response: Option<&Probe>,
 ) {
+    let Routes {
+        ctx,
+        app,
+        authenticated,
+    } = *routes;
     let mut asset = Asset::new(AssetKind::Url, url.as_str(), "http")
         .attr("method", "GET")
         .attr("route", url.path())
         .attr("route_source", source)
         .attr("coverage", state)
         .attr("coverage_reason", reason);
+    if authenticated && response.is_some() {
+        asset = asset.attr("authenticated", true);
+    }
     if let Some(response) = response {
         asset = asset.attr("status", response.status);
         if state == "observed" {
@@ -134,7 +149,13 @@ pub(super) async fn run(
     ip: IpAddr,
     start: Url,
     root: &Probe,
+    auth: Option<&Credentials>,
 ) {
+    let routes = Routes {
+        ctx,
+        app,
+        authenticated: auth.is_some(),
+    };
     let deadline = Instant::now() + TIME_BUDGET;
     let mut queue = VecDeque::from([(start.clone(), 0, "start")]);
     let mut discovered = BTreeSet::from([start.clone()]);
@@ -146,7 +167,7 @@ pub(super) async fn run(
         && let Ok(Some(response)) = timeout_at(deadline, async {
             ctx.throttle().await.ok()?;
             requests += 1;
-            http::get(client, url.as_str(), None).await
+            http::get(client, url.as_str(), None, auth).await
         })
         .await
         && response.status == 200
@@ -162,40 +183,32 @@ pub(super) async fn run(
                 break;
             }
             if depth > MAX_DEPTH {
-                record(ctx, app, &url, source, "skipped", "depth_limit", None);
+                record(&routes, &url, source, "skipped", "depth_limit", None);
                 continue;
             }
             if requests >= MAX_REQUESTS {
-                record(ctx, app, &url, source, "skipped", "request_limit", None);
+                record(&routes, &url, source, "skipped", "request_limit", None);
                 continue;
             }
             if !ctx.scope.ip_in_scope(ip) {
-                record(ctx, app, &url, source, "skipped", "outside_scope", None);
+                record(&routes, &url, source, "skipped", "outside_scope", None);
                 continue;
             }
             let attempt = timeout_at(deadline, async {
                 ctx.throttle().await.ok()?;
                 requests += 1;
-                http::get(client, url.as_str(), None).await
+                http::get(client, url.as_str(), None, auth).await
             })
             .await;
             response = match attempt {
                 Ok(Some(response)) => response,
                 Ok(None) if ctx.is_cancelled() => break,
                 Ok(None) => {
-                    record(
-                        ctx,
-                        app,
-                        &url,
-                        source,
-                        "unavailable",
-                        "request_failed",
-                        None,
-                    );
+                    record(&routes, &url, source, "unavailable", "request_failed", None);
                     continue;
                 }
                 Err(_) => {
-                    record(ctx, app, &url, source, "skipped", "time_limit", None);
+                    record(&routes, &url, source, "skipped", "time_limit", None);
                     continue;
                 }
             };
@@ -204,8 +217,7 @@ pub(super) async fn run(
         let next = match observed.status {
             200..=299 => {
                 record(
-                    ctx,
-                    app,
+                    &routes,
                     &url,
                     source,
                     "observed",
@@ -232,21 +244,12 @@ pub(super) async fn run(
                 } else {
                     "redirect_not_followed"
                 };
-                record(
-                    ctx,
-                    app,
-                    &url,
-                    source,
-                    "unavailable",
-                    reason,
-                    Some(observed),
-                );
+                record(&routes, &url, source, "unavailable", reason, Some(observed));
                 redirect.into_iter().collect()
             }
             _ => {
                 record(
-                    ctx,
-                    app,
+                    &routes,
                     &url,
                     source,
                     "unavailable",
@@ -288,7 +291,7 @@ pub(super) async fn run(
     }
     if ctx.is_cancelled() {
         for (url, _, source) in queue {
-            record(ctx, app, &url, source, "skipped", "cancelled", None);
+            record(&routes, &url, source, "skipped", "cancelled", None);
         }
     }
 }

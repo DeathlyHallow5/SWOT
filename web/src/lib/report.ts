@@ -65,6 +65,7 @@ export function renderReport(scan: ScanRow, snapshot: Snapshot, lang: Lang, t: (
     <h1>${title}</h1>
     <p>${escapeHtml(scan.target)} · ${escapeHtml(t(`status.${scan.status}` as Key) ?? scan.status)}</p>
     <p class="meta">${escapeHtml(t("report.period"))}: <time>${escapeHtml(date.format(new Date(snapshot.started)))}</time> – <time>${escapeHtml(date.format(new Date(snapshot.finished)))}</time></p>
+    ${snapshot.authentication ? `<p class="meta">${escapeHtml(t("scan.authenticated"))}: ${escapeHtml(snapshot.authentication.origin)} · ${escapeHtml(snapshot.authentication.headers.join(", "))}</p>` : ""}
   </header>
   <main>
     <h2>${escapeHtml(t("tab.findings"))} (${number.format(snapshot.findings.length)})</h2>
@@ -73,7 +74,7 @@ export function renderReport(scan: ScanRow, snapshot: Snapshot, lang: Lang, t: (
     ${ordered.length ? findings.slice(0, ordered.length).join("\n") : `<p>${escapeHtml(t("report.empty"))}</p>`}
     ${assessment.routes.length || assessment.findings.length ? `<h2>${escapeHtml(t("tab.assessment"))}</h2>
     <p id="coverage">${escapeHtml(t(declared.length ? "assessment.coverage" : "assessment.known"))}: ${number.format(checked)}/${number.format(counted.length)}</p>
-    <ul>${assessment.routes.map((route) => `<li>${escapeHtml(route.method)} ${escapeHtml(route.route)}${route.source ? ` · ${escapeHtml(t(`assessment.source.${route.source}` as Key) ?? route.source)}` : ""} · ${escapeHtml(t(`assessment.${route.state}`))}${route.status ? ` · HTTP ${escapeHtml(String(route.status))}` : ""}${route.reason && !["headers_evaluated", "response_received", "http_status"].includes(route.reason) ? ` · ${escapeHtml(t(`assessment.reason.${route.reason}` as Key) ?? route.reason)}` : ""}${declared.length && !route.declared ? ` · ${escapeHtml(t("assessment.undeclared"))}` : ""}${route.checks?.length ? `<ul>${route.checks.map((check) => `<li>${escapeHtml(check.rule)} · ${escapeHtml(t(`assessment.rules.${check.result}`))}</li>`).join("")}</ul>` : ""}</li>`).join("")}</ul>
+    <ul>${assessment.routes.map((route) => `<li>${escapeHtml(route.method)} ${escapeHtml(route.route)}${route.source ? ` · ${escapeHtml(t(`assessment.source.${route.source}` as Key) ?? route.source)}` : ""}${route.authenticated ? ` · ${escapeHtml(t("assessment.authenticated"))}` : ""} · ${escapeHtml(t(`assessment.${route.state}`))}${route.status ? ` · HTTP ${escapeHtml(String(route.status))}` : ""}${route.reason && !["headers_evaluated", "response_received", "http_status"].includes(route.reason) ? ` · ${escapeHtml(t(`assessment.reason.${route.reason}` as Key) ?? route.reason)}` : ""}${declared.length && !route.declared ? ` · ${escapeHtml(t("assessment.undeclared"))}` : ""}${route.checks?.length ? `<ul>${route.checks.map((check) => `<li>${escapeHtml(check.rule)} · ${escapeHtml(t(`assessment.rules.${check.result}`))}</li>`).join("")}</ul>` : ""}</li>`).join("")}</ul>
     ${findings.slice(ordered.length).join("\n")}` : ""}
     ${assessmentResult?.notes.length ? `<h2>${escapeHtml(t("assessment.aiNotes"))}</h2>
     <ul>${assessmentResult.notes.map((note) => {

@@ -10,6 +10,30 @@ import { ErrorNote } from "./ErrorNote";
 
 const PHASES: ModuleInfo["phase"][] = ["discover", "resolve", "ports", "probe", "analyze", "correlate"];
 
+/** Non-empty, non-comment `Name: value` lines of the authentication field. */
+export const authHeaders = (text: string) => text.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+
+/** Textarea for request headers that are sent to the scan's origin and never stored. */
+export function AuthHeaders({ value, onChange, id = "auth-headers" }: { value: string; onChange: (value: string) => void; id?: string }) {
+  const { t } = useI18n();
+  return (
+    <div className="mt-2">
+      <textarea
+        id={id}
+        aria-label={t("new.auth")}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        rows={3}
+        placeholder={"Authorization: Bearer …\nCookie: sid=…"}
+        autoComplete="off"
+        spellCheck={false}
+        className="num block w-full rounded-lg border border-line-strong bg-surface-2 px-3 py-2 text-sm text-ink placeholder:text-ink-3"
+      />
+      <p className="mt-1.5 text-xs text-ink-3">{t("new.authHint")}</p>
+    </div>
+  );
+}
+
 export function NewScan({ initialTarget = "" }: { initialTarget?: string }) {
   const { t } = useI18n();
   const router = useRouter();
@@ -19,6 +43,7 @@ export function NewScan({ initialTarget = "" }: { initialTarget?: string }) {
   const [rate, setRate] = useState(20);
   const [priv, setPriv] = useState(false);
   const [intrusive, setIntrusive] = useState(false);
+  const [auth, setAuth] = useState("");
   const [off, setOff] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error | null>(null);
@@ -40,11 +65,17 @@ export function NewScan({ initialTarget = "" }: { initialTarget?: string }) {
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!target.trim()) return;
+    const headers = authHeaders(auth);
+    if (headers.length && !target.includes("://")) {
+      setError(new Error(t("new.authNeedsUrl")));
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
       const skip = [...off, ...(modules.data?.filter((m) => !m.ready || (m.impact === "intrusive" && !intrusive)).map((m) => m.name) ?? [])];
-      const row = await api.start({ target: target.trim(), rate, allow_private: priv, allow_intrusive: intrusive, skip: [...new Set(skip)] });
+      const row = await api.start({ target: target.trim(), rate, allow_private: priv, allow_intrusive: intrusive, skip: [...new Set(skip)], ...(headers.length ? { headers } : {}) });
+      setAuth("");
       router.push(`/scan/?id=${row.id}`);
     } catch (err) {
       setError(err as Error);
@@ -77,6 +108,10 @@ export function NewScan({ initialTarget = "" }: { initialTarget?: string }) {
         </button>
       </div>
       <p className="mt-2 text-xs text-ink-3">{t("new.consent")}</p>
+      <details className="mt-4" open={auth.length > 0}>
+        <summary className="cursor-pointer text-xs font-semibold uppercase tracking-wide text-ink-3">{t("new.auth")}</summary>
+        <AuthHeaders value={auth} onChange={setAuth} />
+      </details>
 
       <div className="mt-5 grid gap-5 lg:grid-cols-[220px_1fr]">
         <div>

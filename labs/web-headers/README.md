@@ -11,7 +11,13 @@ The fixture publishes `http://127.0.0.1:18080/`. All response content is synthet
 | `/api/baseline` | Cache-Control is private, no-store |
 | `/api/cache-sample` | Cache-Control is public, max-age=60, on an intentionally public synthetic response |
 | `/openapi.json` | Lists both API operations |
+| `/account` | 401 without `Authorization: Bearer swot-fixture-token`; with it, an HTML page without Content-Security-Policy |
 | `/.well-known/security.txt` | Synthetic file with a Contact and no Expires |
+
+The token is synthetic and can be changed with the `FIXTURE_TOKEN` environment variable.
+An anonymous scan records `/account` as unavailable with HTTP 401. A scan started with
+`--header "Authorization: Bearer swot-fixture-token"` checks the route and reports its missing
+header; the snapshot, event stream and HTML report carry the header name only.
 
 The cache pair validates the recorded policy. Public caching of the sample payload is expected.
 The fixture serves plain HTTP and implements GET and HEAD.

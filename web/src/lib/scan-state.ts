@@ -100,6 +100,7 @@ export function scannedRoutes(snapshot: Snapshot): RouteCoverage[] {
       state,
       status: typeof attrs.status === "number" ? attrs.status : undefined,
       source: typeof attrs.route_source === "string" ? attrs.route_source : undefined,
+      authenticated: attrs.authenticated === true || undefined,
       checks: Array.isArray(attrs.rule_checks) ? attrs.rule_checks as RuleCheck[] : undefined,
       reason: typeof attrs.coverage_reason === "string" ? attrs.coverage_reason : undefined,
     }];

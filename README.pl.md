@@ -44,6 +44,8 @@ Zastąp `example.test` celem, który masz zgodę testować. Adresy prywatne są 
 
 Skan zapisuje też akceptowane wersje TLS, preferowany zestaw szyfrów i `security.txt` każdej usługi HTTPS, a każde ustalenie ma stały identyfikator reguły.
 
+Aby przeskanować URL jako zalogowany użytkownik, przekaż nagłówki żądania przez `--headers-file headers.txt` (jeden `Nazwa: wartość` w wierszu) lub `--header "Authorization: Bearer …"`, albo wypełnij pole **Nagłówki uwierzytelniania** w panelu. Są wysyłane tylko do origin tego adresu; migawki, baza i raporty zachowują wyłącznie nazwy nagłówków. Zobacz [DEVELOPMENT.md](DEVELOPMENT.md#authenticated-scanning).
+
 Aby zgłaszać znane podatności wykrytych wersji technologii, przekaż lokalne rekordy OSV przez `--advisories ./osv/` do `swot scan` lub `swot serve`. `swot advisories ./osv/` sprawdza pliki i wymienia objęte produkty. Takie ustalenia zawierają identyfikator biuletynu, CVE, CWE i CVSS i są oznaczone jako wstępne do czasu weryfikacji. Szczegóły w [DEVELOPMENT.md](DEVELOPMENT.md#advisory-correlation).
 
 ## Kompilacja ze źródeł

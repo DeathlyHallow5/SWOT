@@ -188,6 +188,7 @@ async fn start_scan(
         )));
     }
     let target = Target::parse(&opts.target, opts.allow_private).map_err(|e| bad(e.to_string()))?;
+    let credentials = opts.credentials(&target).map_err(|e| bad(e.to_string()))?;
     let modules = runner::modules(
         &opts.only,
         &opts.skip,
@@ -196,9 +197,10 @@ async fn start_scan(
         opts.allow_intrusive,
     )
     .map_err(|e| bad(e.to_string()))?;
+    // Header values stay in this task's memory; the stored options carry their names only.
     let id = app.db.create_scan(
         &target.host,
-        &serde_json::to_value(&opts).unwrap_or_default(),
+        &serde_json::to_value(opts.redacted(credentials.as_ref())).unwrap_or_default(),
     )?;
     let cancel = CancellationToken::new();
     let (btx, _) = broadcast::channel(4096);
@@ -225,11 +227,14 @@ async fn start_scan(
             })
         };
         let snap = runner::run(
-            target,
-            opts.allow_private,
-            opts.rate,
-            modules,
-            keys,
+            runner::Scan {
+                target,
+                allow_private: opts.allow_private,
+                rate: opts.rate,
+                modules,
+                keys,
+                credentials,
+            },
             cancel.clone(),
             tx,
         )
@@ -853,6 +858,86 @@ mod tests {
         let (s, d) = call(&r, "GET", &format!("/api/scans/{id2}/diff"), None).await;
         assert_eq!((s, d["against"].as_i64()), (StatusCode::OK, Some(id)));
         assert_eq!(d["diff"]["new_assets"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[tokio::test]
+    async fn authentication_headers_never_reach_storage_or_responses() {
+        let secret = "Bearer very-secret-token-value";
+        let app = app(
+            Db::memory().unwrap(),
+            Config {
+                allow_private: true,
+                allow_intrusive: false,
+                max_rate: 100,
+                token: None,
+                knowledge: Default::default(),
+            },
+        );
+        let r = router(app.clone());
+        // Credentials need a URL target: only its origin may receive them.
+        let (s, v) = call(
+            &r,
+            "POST",
+            "/api/scans",
+            Some(json!({ "target": "127.0.0.1", "allow_private": true, "only": ["seed"], "headers": [format!("Authorization: {secret}")] })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+        assert!(v["error"].as_str().unwrap().contains("URL target"));
+        let (s, v) = call(
+            &r,
+            "POST",
+            "/api/scans",
+            Some(json!({ "target": "http://127.0.0.1:1/", "allow_private": true, "only": ["seed"], "headers": ["Host: evil.test"] })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+        assert!(v["error"].as_str().unwrap().contains("reserved"));
+
+        let (s, v) = call(
+            &r,
+            "POST",
+            "/api/scans",
+            Some(
+                json!({ "target": "http://127.0.0.1:1/", "allow_private": true, "only": ["seed"],
+                "headers": [format!("Authorization: {secret}"), "Cookie: sid=secret-cookie-value"],
+                "auth_headers": ["spoofed"] }),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        assert_eq!(
+            v["options"]["auth_headers"],
+            json!(["authorization", "cookie"])
+        );
+        assert!(v["options"].get("headers").is_none());
+        let id = v["id"].as_i64().unwrap();
+        let mut done = Value::Null;
+        for _ in 0..50 {
+            let (_, v) = call(&r, "GET", &format!("/api/scans/{id}"), None).await;
+            if v["scan"]["status"] == "done" {
+                done = v;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            done["snapshot"]["authentication"],
+            json!({ "origin": "http://127.0.0.1:1", "headers": ["authorization", "cookie"] })
+        );
+        let (_, list) = call(&r, "GET", "/api/scans", None).await;
+        let (_, events) = call(&r, "GET", &format!("/api/scans/{id}/events"), None).await;
+        let stored = app.db.events_after(id, 0).unwrap().join("\n");
+        let row = app.db.scan(id).unwrap().unwrap();
+        for text in [
+            done.to_string(),
+            list.to_string(),
+            events.to_string(),
+            stored,
+            row.options.to_string(),
+        ] {
+            assert!(!text.contains("secret"), "{text}");
+        }
     }
 
     #[tokio::test]

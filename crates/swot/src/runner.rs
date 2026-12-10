@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use swot_core::advisories::{Catalogue, Products};
+use swot_core::auth::{Authentication, Credentials};
 use swot_core::diff::Snapshot;
 use swot_core::model::Stamped;
 use swot_core::module::Impact;
@@ -29,6 +30,47 @@ pub struct ScanOptions {
     /// Run modules of intrusive impact. The server must also allow it.
     #[serde(default)]
     pub allow_intrusive: bool,
+    /// Request headers for the target URL's origin, as `Name: value` lines. Read on input, never
+    /// written back: a stored or returned copy of the options carries `auth_headers` instead.
+    #[serde(default, skip_serializing)]
+    pub headers: SecretLines,
+    /// Names of the headers a scan authenticated with. Filled in by the server when it stores the
+    /// options; ignored on input.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auth_headers: Vec<String>,
+}
+
+/// Header lines whose values must not reach logs: `Debug` prints their count only.
+#[derive(Clone, Default, Deserialize)]
+#[serde(transparent)]
+pub struct SecretLines(pub Vec<String>);
+
+impl std::fmt::Debug for SecretLines {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SecretLines({} redacted)", self.0.len())
+    }
+}
+
+impl ScanOptions {
+    /// Parse the request headers into credentials. Credentials need a URL target, since only its
+    /// origin ever receives them.
+    pub fn credentials(&self, target: &Target) -> Result<Option<Credentials>> {
+        let credentials = Credentials::parse(self.headers.0.iter().map(String::as_str))?;
+        anyhow::ensure!(
+            credentials.is_none() || target.web_start.is_some(),
+            "authentication headers need an http(s) URL target, whose origin receives them"
+        );
+        Ok(credentials)
+    }
+
+    /// The options as they may be stored and shown: header values dropped, names kept.
+    pub fn redacted(&self, credentials: Option<&Credentials>) -> Self {
+        Self {
+            headers: SecretLines::default(),
+            auth_headers: credentials.map(Credentials::names).unwrap_or_default(),
+            ..self.clone()
+        }
+    }
 }
 
 fn default_rate() -> u32 {
@@ -177,23 +219,39 @@ pub fn env_keys() -> BTreeMap<String, String> {
         .collect()
 }
 
+/// Everything one scan needs besides its cancellation token and event sink.
+pub struct Scan {
+    pub target: Target,
+    pub allow_private: bool,
+    pub rate: u32,
+    pub modules: Vec<Arc<dyn Module>>,
+    pub keys: BTreeMap<String, String>,
+    /// Request headers for the start URL's origin; kept in memory only.
+    pub credentials: Option<Credentials>,
+}
+
 /// Run a scan to the end (or until `cancel`), sending every event to `events`.
 pub async fn run(
-    target: Target,
-    allow_private: bool,
-    rate: u32,
-    modules: Vec<Arc<dyn Module>>,
-    keys: BTreeMap<String, String>,
+    scan: Scan,
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<Stamped>,
 ) -> Snapshot {
+    let Scan {
+        target,
+        allow_private,
+        rate,
+        modules,
+        keys,
+        credentials,
+    } = scan;
     let (tx, mut rx) = mpsc::unbounded_channel();
     let ctx = Ctx::new(
         Arc::new(Scope::new(target.clone(), allow_private)),
         Arc::new(RateLimiter::new(rate, rate.clamp(1, 10), cancel)),
         keys,
         tx,
-    );
+    )
+    .with_credentials(credentials);
     let forward = tokio::spawn(async move {
         let mut seq = 0;
         while let Some(event) = rx.recv().await {
@@ -216,6 +274,10 @@ pub async fn run(
         ctx.with_graph(|g| Snapshot::from_graph(target, started, OffsetDateTime::now_utc(), g));
     snap.completed = Some(!ctx.is_cancelled());
     snap.modules = records;
+    snap.authentication = ctx
+        .authenticated_origin()
+        .zip(ctx.credential_names())
+        .map(|(origin, headers)| Authentication { origin, headers });
     drop(ctx);
     let _ = forward.await;
     snap
@@ -296,7 +358,43 @@ mod tests {
         let cancel = CancellationToken::new();
         cancel.cancel();
         let (events, _) = mpsc::unbounded_channel();
-        let snapshot = run(target, false, 20, vec![], BTreeMap::new(), cancel, events).await;
+        let scan = Scan {
+            target,
+            allow_private: false,
+            rate: 20,
+            modules: vec![],
+            keys: BTreeMap::new(),
+            credentials: None,
+        };
+        let snapshot = run(scan, cancel, events).await;
         assert_eq!(snapshot.completed, Some(false));
+    }
+
+    #[test]
+    fn options_keep_header_names_and_drop_values() {
+        let opts: ScanOptions = serde_json::from_value(serde_json::json!({
+            "target": "https://app.example.test/",
+            "headers": ["Authorization: Bearer top-secret-value", "Cookie: sid=secret-cookie"],
+            "auth_headers": ["ignored-on-input"]
+        }))
+        .unwrap();
+        assert_eq!(format!("{:?}", opts.headers), "SecretLines(2 redacted)");
+        let target = Target::parse(&opts.target, false).unwrap();
+        let credentials = opts.credentials(&target).unwrap().unwrap();
+        let stored = serde_json::to_value(opts.redacted(Some(&credentials))).unwrap();
+        assert_eq!(
+            stored["auth_headers"],
+            serde_json::json!(["authorization", "cookie"])
+        );
+        let text = stored.to_string();
+        assert!(!text.contains("secret"), "{text}");
+        assert!(stored.get("headers").is_none());
+
+        let bare = Target::parse("example.test", false).unwrap();
+        let err = opts.credentials(&bare).unwrap_err().to_string();
+        assert!(err.contains("URL target"), "{err}");
+        let anonymous: ScanOptions =
+            serde_json::from_value(serde_json::json!({ "target": "example.test" })).unwrap();
+        assert!(anonymous.credentials(&bare).unwrap().is_none());
     }
 }

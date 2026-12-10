@@ -78,17 +78,23 @@ export function ScanAssessment({ scan, snapshot, showFinding, showChanges }: {
         )}
       </div>
       <ErrorNote error={error ?? null} />
+      {snapshot.authentication && (
+        <p className="text-sm text-ink-2">
+          {t("scan.authenticated")}: <span className="num">{snapshot.authentication.origin}</span> · {snapshot.authentication.headers.join(", ")}
+        </p>
+      )}
       {routes.length > 0 && (
         <>
           <h2 id="assessment-coverage" className="font-semibold">
             {t(declared.length ? "assessment.coverage" : "assessment.known")} · {counted.filter((route) => route.state === "checked").length}/{counted.length}
           </h2>
           <ul className="divide-y divide-line rounded-xl border border-line text-sm">
-            {routes.map(({ method, route, declared: listed, state, status, reason, source, checks }) => (
+            {routes.map(({ method, route, declared: listed, state, status, reason, source, authenticated, checks }) => (
               <li key={JSON.stringify([method, route])} className="flex flex-wrap justify-between gap-2 px-4 py-2">
                 <span className="num break-all">
                   {method} {route}
                   {source && <span className="ml-2 text-xs text-ink-3">{t(`assessment.source.${source}` as Key) ?? source}</span>}
+                  {authenticated && <span className="ml-2 rounded border border-line px-1 text-xs text-ink-3">{t("assessment.authenticated")}</span>}
                 </span>
                 <span className="text-ink-2">
                   {t(`assessment.${state}`)}{status && ` · HTTP ${status}`}

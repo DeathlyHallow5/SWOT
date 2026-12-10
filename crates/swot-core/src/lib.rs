@@ -7,6 +7,7 @@
 
 pub mod advisories;
 pub mod assessment;
+pub mod auth;
 pub mod coverage;
 pub mod dependencies;
 pub mod diff;
@@ -19,6 +20,7 @@ pub mod rules;
 pub mod scanners;
 pub mod scope;
 
+pub use auth::Credentials;
 pub use model::{Asset, AssetKind, Confidence, Edge, Event, Finding, Severity};
 pub use module::{Ctx, Graph, Module, ModuleInfo, Phase};
 pub use rate::RateLimiter;

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { fixture } from "./server.mjs";
+import { fixture, token } from "./server.mjs";
 
 const exec = promisify(execFile);
 const binary = resolve(process.env.SWOT_TEST_BIN ?? "target/debug/swot");
@@ -30,6 +30,9 @@ test("SWOT crawls the fixture and does not resolve findings it could not recheck
   assert.equal(routes.get("/pages/header-sample"), "checked");
   assert.equal(routes.get("/api/baseline"), "checked");
   assert.equal(routes.get("/openapi.json"), "checked");
+  assert.equal(routes.get("/account"), "unavailable");
+  assert.equal(result.assets.find((asset) => asset.attrs?.route === "/account").attrs.status, 401);
+  assert.equal(result.authentication, undefined);
   assert.deepEqual(result.modules.map((module) => [module.name, module.impact, module.ok]),
     [["seed", "passive", true], ["http", "safe", true], ["headers", "passive", true], ["wellknown", "safe", true]]);
   assert.equal(result.completed, true);
@@ -60,10 +63,13 @@ test("SWOT crawls the fixture and does not resolve findings it could not recheck
       return JSON.parse(error.stdout);
     }
   };
-  const supported = await gate(["coverage", first, "--json", "--min-percent", "100", "--require", "GET /pages/baseline"], 0);
+  const supported = await gate(["coverage", first, "--json", "--min-percent", "85", "--require", "GET /pages/baseline"], 0);
   assert.equal(supported.version, 1);
   assert.equal(supported.scope, "known_routes");
   assert.equal(supported.passes, true);
+  assert.equal(supported.checked, supported.total - 1);
+  const anonymousGate = await gate(["coverage", first, "--json", "--require", "GET /account"], 2);
+  assert.deepEqual(anonymousGate.missing_required, ["GET /account"]);
 
   const contract = join(directory, "openapi.json");
   await writeFile(contract, JSON.stringify({
@@ -78,7 +84,7 @@ test("SWOT crawls the fixture and does not resolve findings it could not recheck
   const interrupted = join(directory, "interrupted.json");
   await writeFile(interrupted, JSON.stringify({ ...result, completed: false, findings: [] }));
   const incompleteCoverage = await gate(["coverage", interrupted, "--min-percent", "100", "--json"], 2);
-  assert.equal(incompleteCoverage.checked, incompleteCoverage.total);
+  assert.equal(incompleteCoverage.checked, incompleteCoverage.total - 1);
   assert.equal(incompleteCoverage.passes, false);
   const incompleteDiff = await gate(["diff", first, interrupted, "--fail-on", "critical", "--json"], 2);
   assert.equal(incompleteDiff.incomplete, true);
@@ -91,6 +97,52 @@ test("SWOT crawls the fixture and does not resolve findings it could not recheck
   const comparison = JSON.parse((await exec(binary, ["diff", first, second, "--json"])).stdout);
   assert.equal(comparison.resolved_findings.length, 0);
   assert.equal(comparison.unverified_findings.length, 5);
+});
+
+test("an authenticated scan covers the protected route and keeps the secret out of every output", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "swot-auth-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const seen = [];
+  fixture.on("request", (request) => seen.push([request.url, request.headers.authorization]));
+  fixture.listen(0, "127.0.0.1");
+  t.after(() => new Promise((close) => fixture.close(close)));
+  await once(fixture, "listening");
+  const url = `http://127.0.0.1:${fixture.address().port}/`;
+  const headersFile = join(directory, "headers.txt");
+  await writeFile(headersFile, `# synthetic lab credentials\nAuthorization: Bearer ${token}\nCookie: sid=synthetic-cookie-secret\n`);
+  const authenticated = join(directory, "authenticated.json");
+  const { stdout, stderr } = await exec(binary, ["scan", url, "--allow-private", "--only", "seed,http,headers", "--skip", "ports", "--headers-file", headersFile, "--json", "--out", authenticated], { timeout: 30000 });
+  const result = JSON.parse(await readFile(authenticated, "utf8"));
+  assert.deepEqual(result.authentication, { origin: url.slice(0, -1), headers: ["authorization", "cookie"] });
+  const account = result.assets.find((asset) => asset.attrs?.route === "/account");
+  assert.equal(account.attrs.coverage, "checked");
+  assert.equal(account.attrs.status, 200);
+  assert.equal(account.attrs.authenticated, true);
+  assert.equal(result.assets.find((asset) => asset.kind === "web_app").attrs.authenticated, true);
+  assert.deepEqual(result.assets.find((asset) => asset.kind === "web_app").attrs.auth_headers, ["authorization", "cookie"]);
+  const csp = result.findings.filter((finding) => finding.observation?.rule === "headers.csp.missing").map((finding) => finding.observation.route).sort();
+  assert.deepEqual(csp, ["/account", "/pages/header-sample"]);
+  for (const text of [JSON.stringify(result), stdout, stderr]) {
+    assert.ok(!text.includes(token), "the bearer token leaked");
+    assert.ok(!text.includes("synthetic-cookie-secret"), "the cookie leaked");
+  }
+  assert.ok(stderr.includes("authenticated requests to"));
+  // Every request to the origin carried the token; the CORS probe stays anonymous.
+  const anonymousRequests = seen.filter(([, authorization]) => authorization === undefined).map(([path]) => path);
+  assert.deepEqual(anonymousRequests, ["/"]);
+  assert.ok(seen.some(([path, authorization]) => path === "/account" && authorization === `Bearer ${token}`));
+
+  const anonymous = join(directory, "anonymous.json");
+  await exec(binary, ["scan", url, "--allow-private", "--only", "seed,http,headers", "--skip", "ports", "--out", anonymous], { timeout: 30000 });
+  const later = JSON.parse(await readFile(anonymous, "utf8"));
+  assert.equal(later.assets.find((asset) => asset.attrs?.route === "/account").attrs.coverage, "unavailable");
+  assert.equal(later.assets.find((asset) => asset.attrs?.route === "/account").attrs.authenticated, undefined);
+  const comparison = JSON.parse((await exec(binary, ["diff", authenticated, anonymous, "--json"])).stdout);
+  assert.equal(comparison.resolved_findings.filter((finding) => finding.observation?.route === "/account").length, 0);
+  assert.equal(comparison.unverified_findings.filter((finding) => finding.observation?.route === "/account").length, 1);
+
+  await assert.rejects(exec(binary, ["scan", "127.0.0.1", "--allow-private", "--only", "seed", "--header", "Authorization: Bearer x"]), /URL target/);
+  await assert.rejects(exec(binary, ["scan", url, "--allow-private", "--only", "seed", "--header", "Host: other.test"]), /reserved/);
 });
 
 test("the advisories module correlates fingerprinted versions with local OSV records", async (t) => {

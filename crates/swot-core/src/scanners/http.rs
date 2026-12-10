@@ -1,6 +1,7 @@
 //! HTTP(S) probe: status, title, headers, redirects, technologies, TLS certificate and CORS.
 
 use super::{add_host, each, fingerprint, hosts_with_ips, net};
+use crate::auth::Credentials;
 use crate::model::{Asset, AssetKind, Confidence, Finding, Severity, asset_id};
 use crate::module::{Ctx, Impact, Module, ModuleInfo, Phase};
 use crate::scope::TargetKind;
@@ -94,14 +95,20 @@ pub(super) struct Probe {
     cert: Option<Vec<u8>>,
 }
 
+/// One GET. `auth` headers are added only when the caller established that `url` belongs to the
+/// authenticated origin; redirects are never followed, so they cannot carry them elsewhere.
 pub(super) async fn get(
     client: &reqwest::Client,
     url: &str,
     origin: Option<&str>,
+    auth: Option<&Credentials>,
 ) -> Option<Probe> {
     let mut req = client.get(url);
     if let Some(o) = origin {
         req = req.header("Origin", o);
+    }
+    if let Some(auth) = auth {
+        req = auth.apply(req);
     }
     let resp = req.send().await.ok()?;
     let status = resp.status().as_u16();
@@ -236,7 +243,8 @@ async fn probe_origin(
     ip: IpAddr,
 ) -> Option<(u16, Option<String>)> {
     ctx.throttle().await.ok()?;
-    let p = get(client, &format!("{origin}/"), None).await?;
+    let auth = ctx.credentials_for(origin);
+    let p = get(client, &format!("{origin}/"), None, auth).await?;
     let location = p.headers.get("location").cloned();
     let techs = fingerprint::detect(&p.headers, &p.body);
     let mut app = Asset::new(AssetKind::WebApp, origin.to_string(), "http")
@@ -250,6 +258,11 @@ async fn probe_origin(
             "tech",
             techs.iter().map(fingerprint::Tech::key).collect::<Vec<_>>(),
         );
+    if let Some(auth) = auth {
+        app = app
+            .attr("authenticated", true)
+            .attr("auth_headers", auth.names());
+    }
     if let Some(t) = title(&p.body) {
         app = app
             .attr("title", t.clone())
@@ -303,8 +316,9 @@ async fn probe_origin(
         .and_then(|url| url::Url::parse(url).ok())
         && start.origin().ascii_serialization() == origin
     {
-        super::crawl::run(ctx, client, &app_id, ip, start, &p).await;
+        super::crawl::run(ctx, client, &app_id, ip, start, &p, auth).await;
     }
+    // The CORS probe stays anonymous: it asks what any other site could read.
     cors(ctx, client, origin, &app_id).await;
     Some((p.status, location))
 }
@@ -313,7 +327,7 @@ async fn cors(ctx: &Ctx, client: &reqwest::Client, origin: &str, app_id: &str) {
     if ctx.throttle().await.is_err() {
         return;
     }
-    let Some(p) = get(client, &format!("{origin}/"), Some(PROBE_ORIGIN)).await else {
+    let Some(p) = get(client, &format!("{origin}/"), Some(PROBE_ORIGIN), None).await else {
         return;
     };
     let acao = p

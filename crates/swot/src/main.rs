@@ -140,6 +140,13 @@ struct ScanArgs {
     /// Extra product maps (TOML) linking technology names to advisory packages.
     #[arg(long)]
     products: Vec<PathBuf>,
+    /// Request header for the target URL's origin, as `Name: value`; repeat for more. Visible in
+    /// the process list, so prefer --headers-file for secrets. Only the start URL's origin gets it.
+    #[arg(long = "header", value_name = "NAME: VALUE")]
+    headers: Vec<String>,
+    /// File with one `Name: value` request header per line (`#` starts a comment).
+    #[arg(long, value_name = "PATH")]
+    headers_file: Option<PathBuf>,
     /// Save the result as a snapshot for `swot diff`.
     #[arg(long, short)]
     out: Option<PathBuf>,
@@ -420,6 +427,32 @@ fn load(p: &PathBuf) -> Result<Snapshot> {
 
 async fn scan(a: ScanArgs) -> Result<()> {
     let target = Target::parse(&a.target, a.allow_private)?;
+    let mut header_lines = a.headers.clone();
+    if let Some(file) = &a.headers_file {
+        header_lines.extend(
+            runner::read_bounded(file, 64 * 1024)?
+                .lines()
+                .map(str::to_owned),
+        );
+    }
+    let credentials = runner::ScanOptions {
+        target: a.target.clone(),
+        allow_private: a.allow_private,
+        rate: a.rate,
+        only: a.only.clone(),
+        skip: a.skip.clone(),
+        allow_intrusive: a.allow_intrusive,
+        headers: runner::SecretLines(header_lines),
+        auth_headers: Vec::new(),
+    }
+    .credentials(&target)?;
+    if let Some(c) = &credentials {
+        eprintln!(
+            "authenticated requests to {} with: {}",
+            target.web_start.as_deref().unwrap_or_default(),
+            c.names().join(", ")
+        );
+    }
     let knowledge = runner::Knowledge::load(&a.advisories, &a.products)?;
     let modules = runner::modules(
         &a.only,
@@ -457,11 +490,14 @@ async fn scan(a: ScanArgs) -> Result<()> {
         }
     });
     let snap = runner::run(
-        target,
-        a.allow_private,
-        a.rate,
-        modules,
-        runner::env_keys(),
+        runner::Scan {
+            target,
+            allow_private: a.allow_private,
+            rate: a.rate,
+            modules,
+            keys: runner::env_keys(),
+            credentials,
+        },
         cancel,
         tx,
     )

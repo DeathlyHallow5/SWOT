@@ -112,6 +112,36 @@ a scan without loaded records leaves it as not rechecked. See the
 [advisory fixture](labs/advisories/README.md) and the
 [vulnerability-scanner roadmap](docs/ROADMAP-VULN.ru.md).
 
+## Authenticated scanning
+
+A scan of an http(s) URL target can carry request headers, so the crawl sees what a signed-in
+client sees. Pass `--header "Name: value"` (repeatable) or `--headers-file headers.txt` with one
+`Name: value` per line and `#` comments to `swot scan`; the dashboard has an **Authentication
+headers** field in the new-scan form, and `POST /api/scans` takes them as `headers`, an array of
+lines. Prefer the file and the form: command-line arguments are visible in the process list.
+
+```sh
+printf 'Authorization: Bearer %s\n' "$TOKEN" > headers.txt
+swot scan https://app.example.test/ --headers-file headers.txt --out scan.json
+```
+
+The headers go only to the origin of the target URL, meaning the same scheme, host and port, and
+only with the root probe and the route crawl. Subdomains, other ports, redirect targets, the CORS
+probe, the `exposures`, `signatures`, `wellknown` and `tls` modules and third-party sources stay
+anonymous. Redirects are recorded, never followed. A domain or IP target has no origin and refuses
+headers. At most 16 headers of up to 8 KiB each are accepted; `Host`, `Content-Length`,
+`Transfer-Encoding`, `Connection`, `User-Agent`, `Origin`, `Proxy-Authorization` and other
+framing headers are rejected.
+
+Values never leave the process: the snapshot records `authentication` with the origin and the
+header names, the web app asset gains `authenticated` and `auth_headers`, crawled routes gain
+`authenticated: true`, and the server stores and returns the scan options with `auth_headers`
+(names) instead of `headers`. **Scan again** on an authenticated scan asks for the headers anew.
+A protected route that answers 401 in a later anonymous scan is recorded as unavailable, so its
+earlier findings are **not rechecked** rather than resolved. The fixture's `/account` route and the
+end-to-end test in `labs/web-headers/scanner.test.mjs` cover both runs and check that the token
+appears in no output. Login forms, session refresh and JavaScript execution are out of scope.
+
 ## Module impact levels
 
 Every module declares an impact level. `passive` modules read third-party sources or the scan's

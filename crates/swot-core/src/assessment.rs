@@ -34,6 +34,9 @@ pub struct RouteCoverage {
     pub reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// The response was obtained with the scan's credentials.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub authenticated: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<headers::RuleCheck>,
 }
@@ -186,6 +189,7 @@ pub fn assess(
     let mut media = BTreeMap::new();
     let mut checks = BTreeMap::new();
     let mut sources = BTreeMap::new();
+    let mut authenticated = BTreeSet::new();
     for asset in snapshot
         .assets
         .iter()
@@ -222,6 +226,9 @@ pub fn assess(
         }
         if let Some(value) = asset.attrs.get("route_source").and_then(Value::as_str) {
             sources.insert(key.clone(), value.to_owned());
+        }
+        if asset.attrs.get("authenticated").and_then(Value::as_bool) == Some(true) {
+            authenticated.insert(key.clone());
         }
         if let Some(value) = asset
             .attrs
@@ -332,6 +339,7 @@ pub fn assess(
             status,
             reason,
             source: sources.remove(&key),
+            authenticated: authenticated.contains(&key),
             checks: checks.remove(&key).unwrap_or_default(),
         };
         if let Some(key) = declared_key {
@@ -347,6 +355,7 @@ pub fn assess(
                             status: row.status,
                             reason: row.reason.clone(),
                             source: row.source.clone(),
+                            authenticated: row.authenticated,
                             checks: row.checks.clone(),
                         };
                     }
@@ -366,6 +375,7 @@ pub fn assess(
             status: row.as_ref().and_then(|row| row.status),
             reason: row.as_ref().and_then(|row| row.reason.clone()),
             source: row.as_ref().and_then(|row| row.source.clone()),
+            authenticated: row.as_ref().is_some_and(|row| row.authenticated),
             checks: row.map(|row| row.checks).unwrap_or_default(),
         });
     }
